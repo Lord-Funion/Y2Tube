@@ -1,10 +1,8 @@
 //! Reborn's Y2Tube worker, presentation updates and playback ownership.
 use crate::Runtime;
 use reborn_core::{y2tube, PlaybackState, Screen, Track};
+use reborn_platform::{storage::file_released, y2tube_http};
 use std::collections::{HashSet, VecDeque};
-use std::fs;
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::Arc;
@@ -70,7 +68,10 @@ impl Runtime {
             return false;
         };
         SERVICE.with_borrow_mut(|service| {
-            if !service.settings.delete_after_playback || !self.y2tube_release_picture(track.id) {
+            if service.ensure(self).is_err()
+                || !service.settings.delete_after_playback
+                || !self.y2tube_release_picture(track.id)
+            {
                 return false;
             }
             service.deletion = Some((track.filename, Instant::now() + Duration::from_secs(8)));
@@ -136,7 +137,11 @@ impl Service {
     }
 
     fn client(&self) -> Result<Client, String> {
-        Client::new(self.settings.clone(), self.shelf()?.clone())
+        Client::new(
+            self.settings.clone(),
+            self.shelf()?.clone(),
+            y2tube_http::send,
+        )
     }
 
     fn action(&mut self, rt: &mut Runtime, action: Action) -> Result<(), String> {
@@ -168,7 +173,11 @@ impl Service {
         if !Settings::valid_url(&url) {
             return Err("Use an HTTPS URL ending in /y2tube".into());
         }
-        if self.active.is_some() || !self.queue.is_empty() || self.lookup.is_some() {
+        if self.active.is_some()
+            || !self.queue.is_empty()
+            || self.lookup.is_some()
+            || self.thumbnail.is_some()
+        {
             return Err("Wait for active requests before changing the server".into());
         }
         if self.settings.api_url == url {
@@ -411,7 +420,7 @@ impl Service {
                 return Err("Play another item before deleting the current video".into());
             }
         }
-        if !released(&path).unwrap_or(false) {
+        if !file_released(&path).unwrap_or(false) {
             return Err("Player still has this video open".into());
         }
         shelf
@@ -433,7 +442,7 @@ impl Service {
         if Instant::now() > *until {
             self.deletion = None;
             rt.ui.flash("Video kept because the player had it open");
-        } else if released(&path).unwrap_or(false) {
+        } else if file_released(&path).unwrap_or(false) {
             let deleted = shelf.delete(id).is_ok();
             self.deletion = None;
             self.refresh(rt);
@@ -515,20 +524,50 @@ impl Service {
     }
 }
 
-fn released(path: &Path) -> std::io::Result<bool> {
-    let target = fs::symlink_metadata(path)?;
-    if !target.is_file() {
-        return Ok(false);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn open_player_descriptor_prevents_deletion() {
+        let path = std::env::temp_dir().join(format!("y2tube-descriptor-{}", std::process::id()));
+        let file = fs::File::create(&path).unwrap();
+        assert!(!file_released(&path).unwrap());
+        drop(file);
+        assert!(file_released(&path).unwrap());
+        fs::remove_file(path).unwrap();
     }
-    for descriptor in fs::read_dir("/proc/self/fd")? {
-        match fs::metadata(descriptor?.path()) {
-            Ok(meta) if target.dev() == meta.dev() && target.ino() == meta.ino() => {
-                return Ok(false)
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
+
+    #[test]
+    fn an_offline_shelf_video_decodes_and_can_be_removed_after_release() {
+        let root = std::env::temp_dir().join(format!("y2tube-offline-{}", std::process::id()));
+        let shelf = Shelf::open(root.clone()).unwrap();
+        let id = "test0000001";
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/fixtures/film-h264.mp4");
+        let size = fs::copy(fixture, shelf.path(id, "part").unwrap()).unwrap();
+        let media = Media {
+            video: Video {
+                id: id.into(),
+                title: "Reborn test film".into(),
+                channel: "Reborn".into(),
+                duration: 3,
+                thumbnail: false,
+                qualities: vec![360],
+            },
+            bytes: size,
+            height: 360,
+        };
+        shelf.commit(&media).unwrap();
+        let path = shelf.path(id, "mp4").unwrap();
+        let mut player = reborn_media::Video::open(&path, 480, 360, false).unwrap();
+        assert!(player.next_picture().unwrap().is_some());
+        assert!(!file_released(&path).unwrap());
+        drop(player);
+        assert!(file_released(&path).unwrap());
+        shelf.delete(id).unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(root).unwrap();
     }
-    Ok(true)
 }

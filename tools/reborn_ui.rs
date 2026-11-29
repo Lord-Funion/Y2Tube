@@ -224,3 +224,32 @@ impl Ui {
         Effect::Y2Tube(action)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_opens_y2tube_and_keeps_its_native_navigation() {
+        let mut ui = Ui {
+            y2tube_visible: true,
+            ..Ui::default()
+        };
+        let mut model = AppModel::default();
+        assert!(ui
+            .rows(&model, &[])
+            .iter()
+            .any(|item| item.key == "y2tube_open"));
+        assert_eq!(
+            ui.select_row(&mut model, &[], "y2tube_open"),
+            Effect::Y2Tube(y2tube::Action::Open)
+        );
+        assert_eq!(model.screen, Screen::Y2Tube);
+        assert_eq!(ui.select_row(&mut model, &[], "library"), Effect::None);
+        assert_eq!(title(&model), "Downloaded Videos");
+        Ui::back(&mut model);
+        assert_eq!(title(&model), "Y2Tube");
+        Ui::back(&mut model);
+        assert_eq!(model.screen, Screen::Home);
+    }
+}

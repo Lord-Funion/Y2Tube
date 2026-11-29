@@ -1,18 +1,16 @@
-//! HTTPS transport with bounded disk output and cancellable subprocesses.
-use crate::shelf::{private_file, read_bounded, Shelf};
+//! Typed requests and job polling for the Y2Tube HTTPS API.
+use crate::shelf::{read_bounded, Shelf};
 use crate::types::{valid_id, QUALITIES};
 use crate::{Media, Settings, Video};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const JSON_LIMIT: u64 = 128 * 1024;
 const THUMB_LIMIT: u64 = 256 * 1024;
-const CANCELLED: &str = "Download cancelled";
+pub const CANCELLED: &str = "Download cancelled";
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
@@ -69,17 +67,34 @@ struct Target<'a> {
     seconds: u32,
 }
 
+pub struct Request<'a> {
+    pub config: &'a str,
+    pub method: &'a str,
+    pub body: Option<&'a str>,
+    pub path: &'a Path,
+    pub maximum: u64,
+    pub seconds: u32,
+    pub cancelled: &'a AtomicBool,
+}
+
+pub type SendRequest = fn(Request<'_>, &mut dyn FnMut(u64)) -> Result<bool, String>;
+
 pub struct Client {
     settings: Settings,
     shelf: Shelf,
+    send: SendRequest,
 }
 
 impl Client {
-    pub fn new(settings: Settings, shelf: Shelf) -> Result<Self, String> {
+    pub fn new(settings: Settings, shelf: Shelf, send: SendRequest) -> Result<Self, String> {
         if !Settings::valid_url(&settings.api_url) || !settings.paired() {
             return Err("Configure the API server and install a pairing file".into());
         }
-        Ok(Self { settings, shelf })
+        Ok(Self {
+            settings,
+            shelf,
+            send,
+        })
     }
 
     fn request(
@@ -89,60 +104,27 @@ impl Client {
         body: Option<&str>,
         target: Target<'_>,
         cancelled: &AtomicBool,
-        progress: impl FnMut(u64),
+        mut progress: impl FnMut(u64),
     ) -> Result<bool, String> {
         if cancelled.load(Ordering::Relaxed) {
             return Err(CANCELLED.into());
         }
-        let data =
-            private_file(target.path).map_err(|_| "Cannot create a private download file")?;
-        let mut command = Command::new(if cfg!(windows) {
-            "curl.exe"
-        } else {
-            "/usr/bin/curl"
-        });
-        command
-            .args(["--disable", "--config", "-", "--silent", "--globoff"])
-            .args(["--proto", "=https", "--noproxy", "*", "--fail-with-body"])
-            .args([
-                "--connect-timeout",
-                "5",
-                "--max-time",
-                &target.seconds.to_string(),
-            ])
-            .args([
-                "--max-filesize",
-                &target.max.to_string(),
-                "--request",
-                method,
-            ]);
-        if let Some(body) = body {
-            command.args([
-                "--header",
-                "Content-Type: application/json",
-                "--data-binary",
-                body,
-            ]);
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(data)
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "HTTPS client is unavailable")?;
         let config = format!(
             "url = \"{}{endpoint}\"\nheader = \"Authorization: Bearer {}\"\n",
             self.settings.api_url, self.settings.token
         );
-        if !child
-            .stdin
-            .take()
-            .is_some_and(|mut input| input.write_all(config.as_bytes()).is_ok())
-        {
-            stop(&mut child);
-            return Err("Could not start the HTTPS request".into());
-        }
-        wait(child, target, cancelled, progress)
+        (self.send)(
+            Request {
+                config: &config,
+                method,
+                body,
+                path: target.path,
+                maximum: target.max,
+                seconds: target.seconds,
+                cancelled,
+            },
+            &mut progress,
+        )
     }
 
     fn temporary(&self) -> std::path::PathBuf {
@@ -394,51 +376,6 @@ fn job_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn wait(
-    mut child: Child,
-    target: Target<'_>,
-    cancelled: &AtomicBool,
-    mut progress: impl FnMut(u64),
-) -> Result<bool, String> {
-    let deadline = Instant::now() + Duration::from_secs(u64::from(target.seconds) + 1);
-    let mut written = 0;
-    loop {
-        let size = fs::metadata(target.path).map_or(0, |stat| stat.len());
-        if cancelled.load(Ordering::Relaxed) || size > target.max || Instant::now() > deadline {
-            stop(&mut child);
-            return Err(if cancelled.load(Ordering::Relaxed) {
-                CANCELLED
-            } else if size > target.max {
-                "Response exceeds the size limit"
-            } else {
-                "Network request timed out"
-            }
-            .into());
-        }
-        if size != written {
-            progress(size);
-            written = size;
-        }
-        match child.try_wait() {
-            Ok(Some(exit)) if exit.success() => return Ok(true),
-            Ok(Some(exit)) if exit.code() == Some(22) => return Ok(false),
-            Ok(Some(_)) => {
-                return Err("Network request failed. Check Wi-Fi and the API URL.".into())
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(_) => {
-                stop(&mut child);
-                return Err("HTTPS client could not finish".into());
-            }
-        }
-    }
 }
 
 fn progress_text(label: &str, current: u64, total: Option<u64>) -> String {

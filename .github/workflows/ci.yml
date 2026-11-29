@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: y2tube-${{ github.ref }}
+  group: y2tube-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 env:
@@ -50,7 +50,7 @@ jobs:
             libblkid-dev libmount-dev uuid-dev
       - name: Restore pinned FFmpeg cache
         id: ffmpeg
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/y2-ffmpeg
           key: y2tube-ffmpeg-ubuntu-2404-${{ hashFiles('Y2Reborn/FFMPEG_VERSION', 'Y2Linux/tools/production/ffmpeg9.py') }}
@@ -67,6 +67,12 @@ jobs:
             --disable-programs --disable-doc --disable-network
           make -j"$(nproc)"
           make install
+      - name: Save pinned FFmpeg cache
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/y2-ffmpeg
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
       - name: Reborn formatting, lint, and tests
         run: |
           python3 Y2Tube/tools/integrate.py Y2Reborn
@@ -77,7 +83,7 @@ jobs:
           cargo fmt --all
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-          cargo test --workspace --locked --offline --no-fail-fast
+          RUST_TEST_THREADS=1 cargo test --workspace --locked --offline --no-fail-fast
 
   platform:
     runs-on: ubuntu-24.04
@@ -136,3 +142,16 @@ jobs:
           python3 Y2Tube/tools/integrate.py Y2Reborn
           (cd Y2Reborn && rustup toolchain install)
           python3 Y2Tube/tools/build_armv7.py Y2Linux Y2Reborn "$RUNNER_TEMP/y2tube-armv7"
+      - name: Package the verified ARM executable
+        run: |
+          mkdir -p "$RUNNER_TEMP/y2tube-artifact"
+          cp "$RUNNER_TEMP/y2tube-armv7/per-package/reborn/target/usr/bin/reborn" \
+             "$RUNNER_TEMP/y2tube-artifact/reborn-y2tube"
+          cd "$RUNNER_TEMP/y2tube-artifact"
+          sha256sum reborn-y2tube > SHA256SUMS
+          tar -czf "$RUNNER_TEMP/Y2Tube-Reborn-armv7.tar.gz" reborn-y2tube SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Y2Tube-Reborn-armv7
+          path: ${{ runner.temp }}/Y2Tube-Reborn-armv7.tar.gz
+          if-no-files-found: error

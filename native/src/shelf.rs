@@ -44,6 +44,13 @@ impl Shelf {
     }
 
     pub fn recover(&self) -> io::Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if entry.file_type()?.is_file() && name.to_str().is_some_and(is_staged_response) {
+                fs::remove_file(entry.path())?;
+            }
+        }
         for entry in fs::read_dir(self.root.join("media"))? {
             let entry = entry?;
             let path = entry.path();
@@ -121,7 +128,7 @@ impl Shelf {
         {
             return Err(io::Error::other("Video cannot be added to the library"));
         }
-        let mut file = fs::File::open(&part)?;
+        let mut file = OpenOptions::new().read(true).write(true).open(&part)?;
         let mut header = [0u8; 12];
         file.read_exact(&mut header)?;
         if &header[4..8] != b"ftyp" || file.metadata()?.len() != item.bytes {
@@ -150,14 +157,22 @@ impl Shelf {
     }
 }
 
+fn is_staged_response(name: &str) -> bool {
+    name.strip_prefix("reply-")
+        .and_then(|value| value.strip_suffix(".tmp"))
+        .and_then(|value| value.split_once('-'))
+        .is_some_and(|(pid, index)| pid.parse::<u32>().is_ok() && index.parse::<u64>().is_ok())
+}
+
 fn create_owned_dir(path: &Path) -> io::Result<()> {
-    let mut dir = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let result = {
         use std::os::unix::fs::DirBuilderExt;
-        dir.mode(0o700);
-    }
-    if let Err(error) = dir.create(path) {
+        fs::DirBuilder::new().mode(0o700).create(path)
+    };
+    #[cfg(not(unix))]
+    let result = fs::create_dir(path);
+    if let Err(error) = result {
         if error.kind() != io::ErrorKind::AlreadyExists {
             return Err(error);
         }
@@ -219,4 +234,73 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Video;
+
+    fn fixture(tag: &str) -> Shelf {
+        let root = std::env::temp_dir().join(format!("y2tube-{tag}-{}", std::process::id()));
+        Shelf::open(root).unwrap()
+    }
+
+    #[test]
+    fn settings_survive_reopening() {
+        let shelf = fixture("settings");
+        let settings = Settings {
+            api_url: "https://videos.example.test/y2tube".into(),
+            quality: 240,
+            delete_after_playback: false,
+            ..Settings::default()
+        };
+        shelf.save_settings(&settings).unwrap();
+        let restarted = Shelf::open(shelf.root.clone())
+            .unwrap()
+            .read_settings()
+            .unwrap();
+        assert_eq!(restarted.quality, 240);
+        assert_eq!(restarted.api_url, settings.api_url);
+        assert!(!restarted.delete_after_playback);
+        fs::remove_dir_all(shelf.root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_media_never_enters_the_shelf() {
+        let shelf = fixture("media");
+        let id = "test0000001";
+        let temporary = shelf.path(id, "part").unwrap();
+        let kept = shelf.root.join("media/unrelated.mp4");
+        fs::write(&kept, b"unrelated").unwrap();
+        fs::write(&temporary, b"partial").unwrap();
+        fs::write(shelf.root.join("reply-99-0.tmp"), b"response").unwrap();
+        assert!(shelf.list().unwrap().is_empty());
+        shelf.recover().unwrap();
+        assert!(!temporary.exists());
+        assert!(!shelf.root.join("reply-99-0.tmp").exists());
+        assert!(kept.is_file());
+
+        let bytes = b"\0\0\0\x18ftypisom";
+        fs::write(&temporary, bytes).unwrap();
+        let record = Media {
+            video: Video {
+                id: id.into(),
+                title: "Test".into(),
+                channel: "Test".into(),
+                duration: 3,
+                thumbnail: false,
+                qualities: vec![360],
+            },
+            bytes: bytes.len() as u64,
+            height: 360,
+        };
+        shelf.commit(&record).unwrap();
+        assert_eq!(shelf.list().unwrap(), [record]);
+        assert!(shelf.delete("../elsewhere").is_err());
+        shelf.delete(id).unwrap();
+        assert!(shelf.list().unwrap().is_empty());
+        assert!(kept.is_file());
+        fs::remove_dir_all(shelf.root).unwrap();
+    }
 }

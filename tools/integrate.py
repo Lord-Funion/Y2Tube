@@ -79,6 +79,9 @@ def ui(overlay):
     overlay.edit(root + 'screens.rs', '        Screen::Lyrics => crate::lyrics::draw(c, ui, m),',
                  '        Screen::Lyrics => crate::lyrics::draw(c, ui, m),\n'
                  '        Screen::Y2Tube => crate::y2tube::draw(c, ui, m, interactive),')
+    overlay.edit(root + 'screens.rs', '        || film_playing(m)\n',
+                 '        || film_playing(m)\n'
+                 '        || (m.screen == Screen::Y2Tube && m.navigation.filter == "info")\n')
     overlay.edit(root + 'actions.rs', '        if key.starts_with(crate::views_books::SERIES) {',
                  '''        if m.screen == Screen::Y2Tube || key == "y2tube_open" {
             return self.select_y2tube(m, key);
@@ -144,6 +147,28 @@ def runtime(overlay):
         return pin_source_path(track, &source);
     }
 ''')
+    overlay.edit(path, '#[derive(Clone, Debug)]\npub struct Mount {',
+                 '''/// Whether Reborn no longer holds an open descriptor for this media inode.
+pub fn file_released(path: &Path) -> std::io::Result<bool> {
+    let target = fs::symlink_metadata(path)?;
+    if !target.is_file() {
+        return Ok(false);
+    }
+    for descriptor in fs::read_dir("/proc/self/fd")? {
+        match fs::metadata(descriptor?.path()) {
+            Ok(meta) if target.dev() == meta.dev() && target.ino() == meta.ino() => return Ok(false),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Debug)]
+pub struct Mount {''')
+    overlay.edit('crates/reborn-platform/src/lib.rs', 'pub mod storage;',
+                 'pub mod storage;\npub mod y2tube_http;')
 
 
 def main():
@@ -165,6 +190,7 @@ def main():
     shutil.copy2(ROOT / 'native/Cargo.toml', crate)
     shutil.copytree(ROOT / 'native/src', crate / 'src')
     shutil.copy2(ROOT / 'tools/reborn_app.rs', repo / 'app/reborn/src/y2tube_app.rs')
+    shutil.copy2(ROOT / 'tools/reborn_http.rs', repo / 'crates/reborn-platform/src/y2tube_http.rs')
     shutil.copy2(ROOT / 'tools/reborn_ui.rs', repo / 'crates/reborn-ui/src/y2tube.rs')
     print(f'Integrated Y2Tube into {repo}')
 
