@@ -1,0 +1,157 @@
+name: Y2Tube CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: y2tube-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: php -l backend/public/index.php
+      - run: python3 -m unittest discover -s backend/tests -v
+
+  reborn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Y2Tube
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Reborn
+          ref: 1448fc72fffb9faee2a69d33672ab8e5f293ea8a
+          path: Y2Reborn
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Linux
+          ref: b137b752089bc2399244dc5184513815a2cad296
+          path: Y2Linux
+      - name: Host libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential clang pkg-config nasm yasm python3-pil zlib1g-dev dbus \
+            libdbus-1-dev libsqlite3-dev libasound2-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
+            libblkid-dev libmount-dev uuid-dev
+      - name: Restore pinned FFmpeg cache
+        id: ffmpeg
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/y2-ffmpeg
+          key: y2tube-ffmpeg-ubuntu-2404-${{ hashFiles('Y2Reborn/FFMPEG_VERSION', 'Y2Linux/tools/production/ffmpeg9.py') }}
+      - name: Build pinned FFmpeg libraries
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          version=$(tr -d '[:space:]' < Y2Reborn/FFMPEG_VERSION)
+          sha=$(sed -n 's/^ARCHIVE_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' Y2Linux/tools/production/ffmpeg9.py)
+          curl -fsSL --retry 3 -o /tmp/y2-ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz"
+          echo "$sha  /tmp/y2-ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/y2-ffmpeg.tar.xz -C /tmp
+          cd "/tmp/ffmpeg-$version"
+          ./configure --prefix="$HOME/y2-ffmpeg" --enable-shared --disable-static \
+            --disable-programs --disable-doc --disable-network
+          make -j"$(nproc)"
+          make install
+      - name: Save pinned FFmpeg cache
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/y2-ffmpeg
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+      - name: Reborn formatting, lint, and tests
+        run: |
+          python3 Y2Tube/tools/integrate.py Y2Reborn
+          cd Y2Reborn
+          rustup toolchain install
+          export PKG_CONFIG_PATH="$HOME/y2-ffmpeg/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$HOME/y2-ffmpeg/lib"
+          cargo fmt --all
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+          RUST_TEST_THREADS=1 cargo test --workspace --locked --offline --no-fail-fast
+
+  platform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Y2Tube
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Reborn
+          ref: 1448fc72fffb9faee2a69d33672ab8e5f293ea8a
+          path: Y2Reborn
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Linux
+          ref: b137b752089bc2399244dc5184513815a2cad296
+          path: Y2Linux
+          fetch-depth: 0
+      - name: Run Y2Linux platform gate
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential pkg-config python3 libdbus-1-dev libblkid-dev libmount-dev uuid-dev
+          sudo mkdir -p /mnt/y2tmp
+          sudo mount -t tmpfs -o size=2g,mode=1777 tmpfs /mnt/y2tmp
+          export TMPDIR=/mnt/y2tmp
+          python3 Y2Tube/tools/integrate.py Y2Reborn
+          (cd Y2Reborn && rustup toolchain install && cargo fmt --all)
+          cd Y2Linux
+          tools/development/platform-gate.sh
+
+  armv7:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Y2Tube
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Reborn
+          ref: 1448fc72fffb9faee2a69d33672ab8e5f293ea8a
+          path: Y2Reborn
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Linux
+          ref: b137b752089bc2399244dc5184513815a2cad296
+          path: Y2Linux
+      - name: Cross-build with the pinned Y2Linux SDK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential binutils patch perl rsync cpio unzip bzip2 gzip tar file bc wget \
+            diffutils gawk git libncurses-dev python3 pkg-config curl zstd
+          python3 Y2Tube/tools/integrate.py Y2Reborn
+          (cd Y2Reborn && rustup toolchain install)
+          python3 Y2Tube/tools/build_armv7.py Y2Linux Y2Reborn "$RUNNER_TEMP/y2tube-armv7"
+      - name: Package the verified ARM executable
+        run: |
+          mkdir -p "$RUNNER_TEMP/y2tube-artifact"
+          cp "$RUNNER_TEMP/y2tube-armv7/per-package/reborn/target/usr/bin/reborn" \
+             "$RUNNER_TEMP/y2tube-artifact/reborn-y2tube"
+          cd "$RUNNER_TEMP/y2tube-artifact"
+          sha256sum reborn-y2tube > SHA256SUMS
+          tar -czf "$RUNNER_TEMP/Y2Tube-Reborn-armv7.tar.gz" reborn-y2tube SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Y2Tube-Reborn-armv7
+          path: ${{ runner.temp }}/Y2Tube-Reborn-armv7.tar.gz
+          if-no-files-found: error

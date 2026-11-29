@@ -1,0 +1,3 @@
+Options -Indexes
+RewriteEngine On
+RewriteRule ^y2tube(?:/.*)?$ index.php [END,E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]

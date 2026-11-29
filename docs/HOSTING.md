@@ -1,0 +1,65 @@
+# Self-hosting Y2Tube
+
+## Runtime and layout
+
+Use Apache 2.4 with mod_rewrite, PHP 8.1 or later with `proc_open`, a persistent local filesystem, Python 3.11 or later with SQLite support, and cron. The API uses Python's standard library for the queue and serving an original MP4. The YouTube source also needs yt-dlp, yt-dlp-ejs and Deno at a stable absolute path. A shared host must permit short-lived subprocesses and outbound HTTPS. [yt-dlp JavaScript setup](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
+
+Install `backend/` in a directory outside the main site's public root. Configure the API vhost document root to the `public/` subdirectory. PHP needs read access to `config.json`, `catalog.json`, and the worker sources, plus write access to `state/`. Run PHP, the worker and cron as the same dedicated hosting account. On Apache, pass the `Authorization` header to PHP and allow the included rewrite and `Options -Indexes` directives. Use certificate verification on all clients. The API enforces HTTPS by default and accepts credentials only in the Authorization header.
+
+```sh
+umask 077
+python3 -m venv "$HOME/y2tube-env"
+"$HOME/y2tube-env/bin/python" -m pip install -r requirements.txt
+install -d -m 0700 state state/media originals artwork
+cp config.example.json config.json
+chmod 0600 config.json
+printf '{}\n' > catalog.json
+"$HOME/y2tube-env/bin/python" service.py token
+```
+
+The token command prints the new bearer and its SHA-256 digest on separate lines. Save the bearer privately and add the digest to `token_hashes` in `config.json`. Issue separate tokens to devices when practical. Reject a lost token by removing its digest. Set the Python and Deno paths in `config.json`. For cPanel, create a subdomain with a distinct document root, point the subdomain to the hosting address, and check AutoSSL status before pairing the device. [GoDaddy AutoSSL](https://www.godaddy.com/help/what-is-autossl-40020)
+
+Schedule the worker so expired jobs get cleaned even during quiet periods. Preserve other crontab entries when adding this line and replace `USER` with the hosting account name.
+
+```cron
+*/5 * * * * /home/USER/y2tube-env/bin/python /home/USER/y2tube-site/service.py work >/dev/null 2>&1
+```
+
+The HTTP queue normally wakes the worker immediately. Cron provides a fallback if the web SAPI cannot detach a worker. Keep the database, journals and media on the same local filesystem. A worker lock serializes transfers. SQLite write transactions serialize queue reservations, rate limits and file state. A dead worker's partial files are cleaned on the next run. A locked file being downloaded by a client stays in quota until it can be removed.
+
+## Catalog and authorization
+
+The operator supplies accurate titles, channel names and durations. Search matches all words against those fields and the ID. Store authorized JPEG artwork in `artwork/VIDEO_ID.jpg` with a size of at most 256 KiB. The client requests thumbnails using its API token. The catalog may include originals and permitted YouTube sources. The example uses illustrative IDs and metadata.
+
+```json
+{
+  "Example0001": {
+    "title": "My exported clip",
+    "channel": "My channel",
+    "duration": 60,
+    "height": 360,
+    "source": "original"
+  },
+  "Example0002": {
+    "title": "My authorized upload",
+    "channel": "My channel",
+    "duration": 120,
+    "source": "youtube",
+    "youtube_permission": true
+  }
+}
+```
+
+For an original source, give `originals/VIDEO_ID.mp4` the exact video ID from the catalog. Supply a progressive H.264/AAC MP4 and record its real duration and height. The host copies that file within the same size limits. For a YouTube source, set `youtube_enabled` only when applicable YouTube authorization covers automated access and delivery for offline playback, and mark individual entries only when you also have the rights to process them. Keep the authorization record with your private administrative files. Public availability alone does not grant those rights. The service uses no YouTube Data API quota or credentials. [YouTube Terms of Service](https://www.youtube.com/t/terms) · [YouTube API developer policies](https://developers.google.com/youtube/terms/developer-policies)
+
+Use atomic replacement when editing `config.json` and `catalog.json`. Removing an entry disables future file access even for an existing server job. Copies already on devices remain until their owners delete them or automatic deletion completes.
+
+## Limits and troubleshooting
+
+Default bounds are 64 MiB per file, 30 minutes per video, four pending jobs across all tokens, two pending per token and one active transfer. Each pending job reserves its maximum size against a 256 MiB transient cache. Tokens are limited to 100 requests and six submissions per fixed minute. Schedule cleanup at least every five minutes. Completed copies expire after an hour. Pending jobs expire after 15 minutes, and failed or cancelled records are removed after an hour. Monitor hosting account limits and Apache access logs for invalid requests. Provision web-server connection and request timeouts appropriate to the file size and number of issued tokens.
+
+- Check `/version` without a token and `/health` with a bearer. `/health` verifies Python, SQLite, and the YouTube runtimes through the web SAPI.
+- If public version works and authenticated requests return 401, check how Apache passes `Authorization` into PHP. If PHP returns 503, check private filesystem permissions, `proc_open`, and the worker's absolute Python path.
+- If a download stays queued, confirm the cron entry and try `python service.py work` with the exact virtualenv executable and hosting user. A stalled running job is recovered after its worker exits.
+- Some videos do not offer a combined, unencrypted H.264/AAC HTTPS format. The worker tries the best format below the selected cap. A failed source remains failed until retried. It uses no user cookies, PO-token workarounds, account access, manifest downloads or transcoding.
+- To update yt-dlp or EJS, test a new virtualenv first. Record versions, update the pins and rerun extraction plus the download, cancellation and expiration checks against an authorized video. Roll back by restoring the previous paths and configuration.

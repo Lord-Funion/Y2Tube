@@ -1,0 +1,136 @@
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import service
+import worker
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.state = self.root / 'state'
+        self.media = self.state / 'media'
+        for module in (service, worker):
+            for key, value in {'ROOT': self.root, 'STATE': self.state, 'MEDIA': self.media}.items():
+                self.enterContext(patch.object(module, key, value))
+        self.enterContext(patch.object(service, 'wake_worker'))
+        self.owner = hashlib.sha256(b'owner').hexdigest()
+        self.other = hashlib.sha256(b'other').hexdigest()
+        self.ids = ('test0000001', 'test0000002', 'test0000003')
+        self.cfg = json.loads((Path(service.__file__).parent / 'config.example.json').read_text())
+        self.cfg.update(token_hashes=[self.owner, self.other], max_bytes=1024, cache_bytes=2048)
+        self.db = self.enterContext(contextlib.closing(service.connect()))
+        catalog = {vid: dict(title='Offline test ' + vid, channel='Creator', duration=2,
+                             height=360, source='original') for vid in self.ids}
+        (self.root / 'catalog.json').write_text(json.dumps(catalog), encoding='utf-8')
+        originals = self.root / 'originals'
+        originals.mkdir()
+        self.binary = b'\x00\x00\x00\x18ftypisom' + bytes(500)
+        for vid in self.ids:
+            (originals / f'{vid}.mp4').write_bytes(self.binary)
+
+    def request(self, operation, args=None, owner=None):
+        return service.request(self.db, self.cfg, owner or self.owner, operation, args or {})
+
+    def download(self, index=0):
+        code, job = self.request('download', {'id': self.ids[index]})
+        self.assertEqual(code, 202)
+        return job['job']
+
+    def assert_problem(self, code, function, *args):
+        with self.assertRaises(service.Problem) as exc:
+            function(*args)
+        self.assertEqual(exc.exception.code, code)
+
+    def test_catalog_authentication_and_input(self):
+        self.assert_problem('unauthorized', self.request, 'search', {'q': 'test'}, 'bad')
+        self.assert_problem('invalid_video_id', self.request, 'info', {'id': '../abcdefgh'})
+        self.assert_problem('invalid_video_id', self.request, 'info', {'id': ['test0000001']})
+        self.assert_problem('video_not_in_catalog', self.request, 'info', {'id': 'notallowed1'})
+        self.assert_problem('unexpected_field', self.request, 'download',
+                            {'id': self.ids[0], 'url': 'https://example.test'})
+        self.assertEqual(len(self.request('search', {'q': 'offLine creator'})[1]['items']), 3)
+        self.assertEqual(self.request('info', {'id': self.ids[0]})[1]['qualities'], [360])
+
+    def test_transfer_status_isolation_delete_and_expiry(self):
+        job = self.download()
+        self.assertEqual(self.download(), job)
+        self.assert_problem('job_not_found', self.request, 'status', {'job': job}, self.other)
+        self.assert_problem('file_not_ready', self.request, 'file', {'job': job})
+        row = worker.claim(self.db)
+        stream = worker.BoundStream(self.db, job, 1024)
+        stream.check(80, 400, publish=True)
+        self.assertEqual(self.request('status', {'job': job})[1]['bytes'], 80)
+        worker.process(self.db, self.cfg, row)
+        self.assertEqual(self.request('file', {'job': job})[1]['height'], 360)
+        self.assertEqual((self.media / f'{job}.mp4').read_bytes(), self.binary)
+        self.assertEqual(self.request('cancel', {'job': job})[1]['state'], 'cancelled')
+        self.assertFalse((self.media / f'{job}.mp4').exists())
+        newer = self.download()
+        worker.process(self.db, self.cfg, worker.claim(self.db))
+        self.db.execute('UPDATE jobs SET updated=0 WHERE job=?', (newer,))
+        self.assert_problem('job_expired', self.request, 'file', {'job': newer})
+        worker.cleanup(self.db, self.cfg)
+        self.assertFalse((self.media / f'{newer}.mp4').exists())
+
+    def test_quota_is_atomic_under_concurrent_requests(self):
+        def create(vid):
+            with contextlib.closing(service.connect()) as db:
+                try:
+                    service.enqueue(db, self.cfg, self.owner if vid == self.ids[0] else self.other, vid, 360)
+                except service.Problem as error:
+                    return error.code
+            return 'queued'
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            outcomes = list(pool.map(create, self.ids))
+        self.assertEqual(sorted(outcomes), ['cache_full', 'queued', 'queued'])
+
+    def test_cancellation_and_interrupted_recovery(self):
+        job = self.download()
+        row = worker.claim(self.db)
+        self.assertEqual(self.request('cancel', {'job': job})[1]['state'], 'cancelling')
+        worker.process(self.db, self.cfg, row)
+        self.assertEqual(self.request('status', {'job': job})[1]['state'], 'cancelled')
+        job = self.download()
+        worker.claim(self.db)
+        (self.media / f'{job}.part').write_bytes(b'partial')
+        (self.media / 'unrelated.mp4').write_bytes(b'preserve')
+        worker.recover(self.db, self.cfg)
+        self.assertEqual(self.request('status', {'job': job})[1]['error'], 'interrupted')
+        self.assertFalse((self.media / f'{job}.part').exists())
+        self.assertTrue((self.media / 'unrelated.mp4').exists())
+
+    def test_oversize_and_incomplete_transfers(self):
+        job = self.download()
+        worker.claim(self.db)
+        stream = worker.BoundStream(self.db, job, 1024)
+        self.assert_problem('video_too_large', stream.copy, io.BytesIO(self.binary), io.BytesIO(), 1025)
+        self.assert_problem('transfer_interrupted', stream.copy,
+                            io.BytesIO(self.binary), io.BytesIO(), len(self.binary) + 10)
+
+    def test_request_rate(self):
+        self.cfg['requests_per_minute'] = 1
+        with patch.object(service.time, 'time', return_value=60 * (int(time.time()) // 60) + 1):
+            self.request('info', {'id': self.ids[0]})
+            self.assert_problem('rate_limited', self.request, 'info', {'id': self.ids[0]})
+
+    def test_format_selection_stays_progressive_bounded_and_unrestricted(self):
+        fmt = dict(ext='mp4', protocol='https', vcodec='avc1', acodec='mp4a', height=360, fps=30)
+        self.assertEqual(worker.choose_format([fmt, dict(fmt, height=480)], 360, 1024), fmt)
+        self.assert_problem('compatible_format_unavailable', worker.choose_format,
+                            [dict(fmt, has_drm=True), dict(fmt, acodec='none'), dict(fmt, filesize=1025)], 360, 1024)
+
+
+if __name__ == '__main__':
+    unittest.main()
