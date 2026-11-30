@@ -3,6 +3,7 @@ use crate::Runtime;
 use reborn_core::{y2tube, PlaybackState, Screen, Track};
 use reborn_platform::{storage::file_released, y2tube_http};
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::Arc;
@@ -40,8 +41,25 @@ thread_local! {
     static SERVICE: std::cell::RefCell<Service> = std::cell::RefCell::default();
 }
 
+/// Only an owner-provisioned settings file enables the Home entry.
+pub(crate) fn configured(root: &Path) -> bool {
+    let shelf = Shelf {
+        root: root.join("y2tube"),
+    };
+    shelf
+        .root
+        .symlink_metadata()
+        .is_ok_and(|stat| stat.is_dir())
+        && shelf
+            .read_settings()
+            .is_ok_and(|settings| Settings::valid_url(&settings.api_url))
+}
+
 impl Runtime {
     pub(crate) fn y2tube_action(&mut self, action: Action) {
+        if !self.ui.y2tube_visible {
+            return;
+        }
         SERVICE.with_borrow_mut(|service| {
             let result = service
                 .ensure(self)
@@ -55,10 +73,15 @@ impl Runtime {
     }
 
     pub(crate) fn y2tube_tick(&mut self) {
-        SERVICE.with_borrow_mut(|service| service.tick(self));
+        if self.ui.y2tube_visible {
+            SERVICE.with_borrow_mut(|service| service.tick(self));
+        }
     }
 
     pub(crate) fn y2tube_finished(&mut self) -> bool {
+        if !self.ui.y2tube_visible {
+            return false;
+        }
         let Some(track) = self
             .model
             .current()
@@ -528,6 +551,24 @@ impl Service {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_fresh_device_stays_off_until_an_owner_configures_a_server() {
+        let root = std::env::temp_dir().join(format!("y2tube-opt-in-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        assert!(!configured(&root));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let shelf = Shelf::open(root.join("y2tube")).unwrap();
+        shelf.save_settings(&Settings::default()).unwrap();
+        assert!(!configured(&root));
+        let settings = Settings {
+            api_url: "https://media.example.test/y2tube".into(),
+            ..Settings::default()
+        };
+        shelf.save_settings(&settings).unwrap();
+        assert!(configured(&root));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn open_player_descriptor_prevents_deletion() {

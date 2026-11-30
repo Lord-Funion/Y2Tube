@@ -7,8 +7,8 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-REBORN = '1448fc72fffb9faee2a69d33672ab8e5f293ea8a'
-LINUX = 'b137b752089bc2399244dc5184513815a2cad296'
+REBORN = '0232f51e7e1e986729471cbf70220b9e946a2b7c'
+LINUX = '3d8877094ce2b27ed7a0580f753c60a2ff445f1f'
 
 
 class Overlay:
@@ -106,7 +106,8 @@ def runtime(overlay):
     root = 'app/reborn/src/'
     overlay.edit(root + 'main.rs', 'mod video;', 'mod video;\nmod y2tube_app;')
     overlay.edit(root + 'main_loop.rs', '    let mut ui = Ui::default();',
-                 '    let mut ui = Ui::default();\n    ui.y2tube_visible = true;')
+                 '    let mut ui = Ui::default();\n'
+                 '    ui.y2tube_visible = crate::y2tube_app::configured(&root);')
     overlay.edit(root + 'runtime/effects.rs', '            Effect::Radio(request) => self.radio(request)?,',
                  '            Effect::Radio(request) => self.radio(request)?,\n'
                  '            Effect::Y2Tube(action) => self.y2tube_action(action),')
@@ -117,18 +118,27 @@ def runtime(overlay):
         }''')
     overlay.edit(root + 'video.rs', '        self.video_tick();',
                  '        self.video_tick();\n        self.y2tube_tick();')
+    overlay.edit(root + 'video.rs', '    failed: bool,', '    failed: bool,\n    decode_failed: bool,')
+    overlay.edit(root + 'video.rs', '    failed: Option<i64>,',
+                 '    failed: Option<i64>,\n    decode_failed: Option<i64>,')
+    overlay.edit(root + 'video.rs', '        self.failed = None;',
+                 '        self.failed = None;\n        self.decode_failed = None;')
     overlay.edit(root + 'video.rs', '        let fields = json!({',
-                 '''        if result.is_err() { self.link.lock().failed = true; }
+                 '''        if result.is_err() { self.link.lock().decode_failed = true; }
         let fields = json!({''')
     overlay.edit(root + 'video.rs', '        let Some((_, link, thread)) = self.running.take() else {',
                  '        let Some((id, link, thread)) = self.running.take() else {')
     overlay.edit(root + 'video.rs', '        let _ = thread.join();\n        true',
-                 '        let _ = thread.join();\n        if link.lock().failed { self.failed = Some(id); }\n        true')
+                 '        let joined = thread.join();\n'
+                 '        let state = link.lock();\n'
+                 '        if joined.is_err() || state.failed || state.decode_failed {\n'
+                 '            self.decode_failed = Some(id);\n'
+                 '        }\n        true')
     overlay.edit(root + 'video.rs', '    fn video_tick(&mut self) {',
                  '''    pub(crate) fn y2tube_release_picture(&mut self, id: i64) -> bool {
         PLAYER.with_borrow_mut(|player| {
             player.stop();
-            player.failed != Some(id)
+            player.failed != Some(id) && player.decode_failed != Some(id)
         })
     }
 
@@ -192,6 +202,7 @@ def main():
     shutil.copy2(ROOT / 'tools/reborn_app.rs', repo / 'app/reborn/src/y2tube_app.rs')
     shutil.copy2(ROOT / 'tools/reborn_http.rs', repo / 'crates/reborn-platform/src/y2tube_http.rs')
     shutil.copy2(ROOT / 'tools/reborn_ui.rs', repo / 'crates/reborn-ui/src/y2tube.rs')
+    shutil.copy2(ROOT / 'tools/reborn-y2tube.md', repo / 'docs/y2tube.md')
     print(f'Integrated Y2Tube into {repo}')
 
 

@@ -15,7 +15,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            api_url: "https://api.lordfunion.dev/y2tube".into(),
+            api_url: String::new(),
             token: String::new(),
             quality: 360,
             delete_after_playback: true,
