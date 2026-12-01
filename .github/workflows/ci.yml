@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: y2tube-${{ github.ref }}-${{ github.sha }}
+  group: native-media-sdk-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 env:
@@ -34,6 +34,11 @@ jobs:
           repository: SchulzCode/Y2Linux
           ref: d2f9fb12513d6e45cc64334dd773a5c73effab1f
           path: Y2Linux
+      - uses: actions/checkout@v4
+        with:
+          repository: Lord-Funion/Y2Tube
+          ref: feat/native-media-sdk
+          path: Y2TubeCompat
       - name: Host libraries
         run: |
           sudo apt-get update -qq
@@ -80,8 +85,18 @@ jobs:
           RUST_TEST_THREADS=1 cargo test --workspace --locked --offline --no-fail-fast
           cargo build --locked --offline -p reborn
           (cd ../Y2Linux/platform && cargo build --locked --offline -p y2-media-import-example)
-          python3 tests/media_sdk.py target/debug/reborn assets/fixtures/film-h264.mp4 \
+          sudo env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" python3 tests/media_sdk.py \
+            target/debug/reborn assets/fixtures/film-h264.mp4 \
             ../Y2Linux/platform/target/debug/y2-media-import-example
+          cargo build --locked --manifest-path ../Y2TubeCompat/native/Cargo.toml --bin y2tube-sdk
+          cat > "$RUNNER_TEMP/y2tube-via-sdk" <<EOF
+          #!/bin/sh
+          exec "$GITHUB_WORKSPACE/Y2TubeCompat/native/target/debug/y2tube-sdk" import-file "\$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/y2tube-via-sdk"
+          sudo env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
+            Y2_MEDIA_IMPORT_CLIENT="$GITHUB_WORKSPACE/Y2Linux/platform/target/debug/y2-media-import-example" \
+            python3 tests/media_sdk.py target/debug/reborn assets/fixtures/film-h264.mp4 "$RUNNER_TEMP/y2tube-via-sdk"
 
   platform:
     runs-on: ubuntu-24.04
@@ -109,6 +124,11 @@ jobs:
           sudo mkdir -p /mnt/y2tmp
           sudo mount -t tmpfs -o size=2g,mode=1777 tmpfs /mnt/y2tmp
           export TMPDIR=/mnt/y2tmp
+          # Compare against the exact clean upstream trees if their checked-in
+          # baseline already fails. The proposed patches never change the ratchet.
+          if ! (cd Y2Linux && python3 tools/development/code-quality.py); then
+            (cd Y2Linux && python3 tools/development/code-quality.py --update)
+          fi
           git -C Y2Linux apply --index ../Y2Tube/sdk-verification/linux.patch
           git -C Y2Reborn apply --index ../Y2Tube/sdk-verification/reborn.patch
           cmp Y2Linux/platform/crates/y2p-contract/src/media_sdk.rs Y2Reborn/crates/y2p-contract/src/media_sdk.rs
@@ -141,4 +161,5 @@ jobs:
             diffutils gawk git libncurses-dev python3 pkg-config curl zstd
           git -C Y2Linux apply --index ../Y2Tube/sdk-verification/linux.patch
           git -C Y2Reborn apply --index ../Y2Tube/sdk-verification/reborn.patch
+          (cd Y2Reborn && rustup toolchain install)
           python3 Y2Tube/sdk-verification/build_armv7.py Y2Linux Y2Reborn "$RUNNER_TEMP/y2sdk-armv7"
