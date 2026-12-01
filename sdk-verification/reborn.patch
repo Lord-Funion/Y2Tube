@@ -1,0 +1,1104 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f17c72a..d2bd2d1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -337,6 +337,7 @@ dependencies = [
+  "libc",
+  "reborn-core",
+  "reborn-observability",
++ "rustix",
+  "serde",
+  "serde_json",
+  "y2p-contract",
+diff --git a/app/reborn/src/main.rs b/app/reborn/src/main.rs
+index 2a1acd0..cf71099 100644
+--- a/app/reborn/src/main.rs
++++ b/app/reborn/src/main.rs
+@@ -10,6 +10,7 @@ mod fm;
+ mod graphics_recovery;
+ mod lyrics;
+ mod main_loop;
++mod media_sdk;
+ mod meter;
+ mod outputs;
+ mod performance;
+diff --git a/app/reborn/src/main_loop.rs b/app/reborn/src/main_loop.rs
+index d3b9fe3..dfd235f 100644
+--- a/app/reborn/src/main_loop.rs
++++ b/app/reborn/src/main_loop.rs
+@@ -504,11 +504,22 @@ pub(crate) fn run() -> Result<(), String> {
+     let download_poll = Instant::now();
+     let last_platform_screen = rt.model.screen;
+     let auto_output = AutoOutput::default();
++    let media_sdk = match crate::media_sdk::start(&root, headless, &server) {
++        Ok(server) => server,
++        Err(error) => {
++            rt.fail(
++                "control",
++                format!("Local media imports unavailable: {error}"),
++            );
++            None
++        }
++    };
+     let mut main_loop = MainLoop {
+         log,
+         process_started,
+         performance,
+         server,
++        media_sdk,
+         diagnostics,
+         inputs,
+         jack,
+@@ -795,6 +806,7 @@ pub(crate) struct MainLoop {
+     process_started: Instant,
+     performance: performance::Trace,
+     server: reborn_control::Server,
++    media_sdk: Option<reborn_platform::media_sdk::Server>,
+     diagnostics: diagnostics::Diagnostics,
+     inputs: Option<input::InputManager>,
+     jack: Option<reborn_platform::jack::Jack>,
+@@ -857,6 +869,13 @@ impl MainLoop {
+         self.bluetooth(rt);
+         self.transport_epoch(rt);
+         self.control_requests(rt);
++        let message = self
++            .media_sdk
++            .as_ref()
++            .and_then(|server| server.requests.try_recv().ok());
++        if let Some(message) = message {
++            crate::media_sdk::dispatch(rt, message);
++        }
+         self.observations(rt);
+         self.periodic(rt);
+         rt.lyrics_tick();
+diff --git a/app/reborn/src/media_sdk.rs b/app/reborn/src/media_sdk.rs
+new file mode 100644
+index 0000000..4d381bf
+--- /dev/null
++++ b/app/reborn/src/media_sdk.rs
+@@ -0,0 +1,76 @@
++//! Connect the optional media import service to the existing library scanner.
++use crate::Runtime;
++use reborn_platform::media_sdk::{self, Answer, Ask, Message, Server};
++use std::{io, path::Path};
++use y2p_contract::media_sdk::Error;
++
++pub(crate) fn start(
++    root: &Path,
++    headless: bool,
++    control: &reborn_control::Server,
++) -> io::Result<Option<Server>> {
++    let Some(group) = media_sdk::configured_group(&root.join("state/media-sdk.json"))? else {
++        return Ok(None);
++    };
++    let path = if headless {
++        root.join("media-sdk/media.sock")
++    } else {
++        media_sdk::SOCKET.into()
++    };
++    Server::spawn(&path, group, control.notifier()?, probe).map(Some)
++}
++
++fn probe(path: &Path) -> Result<(), Error> {
++    let cancel = reborn_media::Cancel::new().map_err(|_| Error::Io)?;
++    let media = reborn_media::MediaFile::open(path, cancel).map_err(|_| Error::UnsupportedMedia)?;
++    let metadata = &media.metadata;
++    if metadata.codec == "h264/aac" && metadata.duration_ms > 0 {
++        Ok(())
++    } else {
++        Err(Error::UnsupportedMedia)
++    }
++}
++
++pub(crate) fn dispatch(rt: &mut Runtime, message: Message) {
++    if message.expired() {
++        return;
++    }
++    let _ = message.reply.try_send(handle(rt, message.ask));
++}
++
++fn handle(rt: &mut Runtime, ask: Ask) -> Result<Answer, Error> {
++    if rt.sleep_prepared {
++        return Err(Error::Busy);
++    }
++    let source = rt
++        .model
++        .sources
++        .iter()
++        .find(|source| source.id == "internal" && source.online)
++        .ok_or(Error::StorageUnavailable)?;
++    match ask {
++        Ask::Source => Ok(Answer::Source(source.clone())),
++        Ask::Indexed {
++            path,
++            bytes,
++            modified_ns,
++        } => {
++            let indexed = rt.model.library.tracks.iter().any(|track| {
++                track.source_id == source.id
++                    && track.online
++                    && track.is_video()
++                    && track.path == path
++                    && track.size == bytes
++                    && track.mtime == modified_ns
++            });
++            Ok(Answer::Indexed(indexed))
++        }
++        Ask::Rescan => {
++            if rt.model.library.scanning {
++                return Err(Error::Busy);
++            }
++            rt.on_scan_library().map_err(|_| Error::PlayerUnavailable)?;
++            Ok(Answer::RescanQueued)
++        }
++    }
++}
+diff --git a/crates/reborn-platform/Cargo.toml b/crates/reborn-platform/Cargo.toml
+index 5bd1bc0..94e4803 100644
+--- a/crates/reborn-platform/Cargo.toml
++++ b/crates/reborn-platform/Cargo.toml
+@@ -9,6 +9,7 @@ serde.workspace = true
+ serde_json.workspace = true
+ libc.workspace = true
+ dbus.workspace = true
++rustix = { version = "=1.1.3", features = ["fs", "net"] }
+ reborn-core = { path = "../reborn-core" }
+ y2p-contract = { path = "../y2p-contract" }
+ reborn-observability = { path = "../reborn-observability" }
+diff --git a/crates/reborn-platform/src/lib.rs b/crates/reborn-platform/src/lib.rs
+index 80f686c..84a33d0 100644
+--- a/crates/reborn-platform/src/lib.rs
++++ b/crates/reborn-platform/src/lib.rs
+@@ -11,6 +11,7 @@ pub mod input;
+ pub mod jack;
+ pub mod kernel_events;
+ pub mod lastfm;
++pub mod media_sdk;
+ mod native;
+ pub mod playlists;
+ pub mod power;
+diff --git a/crates/reborn-platform/src/media_sdk.rs b/crates/reborn-platform/src/media_sdk.rs
+new file mode 100644
+index 0000000..20c440d
+--- /dev/null
++++ b/crates/reborn-platform/src/media_sdk.rs
+@@ -0,0 +1,375 @@
++//! Opt-in Unix socket for owner-authorized local video imports.
++use crate::storage::media_import::{filename, Imports};
++use reborn_core::Source;
++use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
++use serde::Deserialize;
++use std::{
++    fs,
++    io::{self, BufRead, BufReader, Read, Write},
++    os::unix::{
++        fs::{chown, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
++        net::{UnixListener, UnixStream},
++    },
++    path::{Path, PathBuf},
++    sync::{
++        atomic::{AtomicBool, Ordering},
++        mpsc::{sync_channel, Receiver, SyncSender},
++        Arc,
++    },
++    thread,
++    time::{Duration, Instant},
++};
++use y2p_contract::media_sdk::{
++    Command, Error, Format, Outcome, Request, Response, State, MAX_FILE_BYTES, MAX_HEADER, VERSION,
++};
++
++pub const SOCKET: &str = "/run/y2-media-sdk/media.sock";
++const RESCAN_INTERVAL: Duration = Duration::from_secs(15);
++const HEADER_TIME: Duration = Duration::from_secs(2);
++const UPLOAD_TIME: Duration = Duration::from_secs(60);
++type Probe = fn(&Path) -> Result<(), Error>;
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Config {
++    group: u32,
++}
++
++pub fn configured_group(path: &Path) -> io::Result<Option<u32>> {
++    let input = match fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++        .open(path)
++    {
++        Ok(f) => f,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
++        Err(e) => return Err(e),
++    };
++    let meta = input.metadata()?;
++    let parent = path
++        .parent()
++        .ok_or_else(|| io::Error::other("missing config parent"))?;
++    let directory = fs::symlink_metadata(parent)?;
++    if !directory.is_dir()
++        || (directory.mode() & 0o022) != 0
++        || !meta.is_file()
++        || (meta.mode() & 0o077) != 0
++        || meta.uid() != directory.uid()
++    {
++        return Err(io::Error::other(
++            "media SDK settings must be an owner-only regular file",
++        ));
++    }
++    let mut data = Vec::new();
++    input.take(MAX_HEADER + 1).read_to_end(&mut data)?;
++    if data.len() as u64 > MAX_HEADER {
++        return Err(io::Error::other("media SDK settings too large"));
++    }
++    let config: Config = serde_json::from_slice(&data).map_err(io::Error::other)?;
++    Ok(Some(config.group))
++}
++
++pub enum Ask {
++    Source,
++    Indexed {
++        path: PathBuf,
++        bytes: u64,
++        modified_ns: i64,
++    },
++    Rescan,
++}
++
++pub enum Answer {
++    Source(Source),
++    Indexed(bool),
++    RescanQueued,
++}
++
++pub struct Message {
++    pub ask: Ask,
++    pub reply: SyncSender<Result<Answer, Error>>,
++    deadline: Instant,
++}
++
++impl Message {
++    pub fn expired(&self) -> bool {
++        Instant::now() >= self.deadline
++    }
++}
++
++pub struct Server {
++    pub requests: Receiver<Message>,
++    path: PathBuf,
++    closing: Arc<AtomicBool>,
++}
++
++impl Server {
++    pub fn spawn(path: &Path, group: u32, wake: UnixStream, probe: Probe) -> io::Result<Self> {
++        use std::os::unix::fs::DirBuilderExt;
++        let dir = path
++            .parent()
++            .ok_or_else(|| io::Error::other("missing socket parent"))?;
++        let base = dir
++            .parent()
++            .ok_or_else(|| io::Error::other("missing runtime directory"))?;
++        let base = fs::symlink_metadata(base)?;
++        if !base.is_dir() || (base.mode() & 0o022) != 0 {
++            return Err(io::Error::other("unsafe media SDK socket directory"));
++        }
++        match fs::DirBuilder::new().mode(0o700).create(dir) {
++            Ok(()) => {}
++            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
++            Err(e) => return Err(e),
++        }
++        let parent = fs::symlink_metadata(dir)?;
++        if !parent.is_dir() || parent.uid() != base.uid() || (parent.mode() & 0o022) != 0 {
++            return Err(io::Error::other("unsafe media SDK socket directory"));
++        }
++        match fs::symlink_metadata(path) {
++            Ok(existing) => {
++                if !existing.file_type().is_socket()
++                    || existing.uid() != parent.uid()
++                    || wake_socket(path) != Err(rustix::io::Errno::CONNREFUSED)
++                {
++                    return Err(io::Error::other("media SDK socket already in use"));
++                }
++                fs::remove_file(path)?;
++            }
++            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++            Err(e) => return Err(e),
++        }
++        // The parent blocks connections until the socket's permissions are installed.
++        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
++        let listener = UnixListener::bind(path)?;
++        let result = Self::start(listener, path, dir, group, wake, probe);
++        if result.is_err() {
++            let _ = fs::remove_file(path);
++        }
++        result
++    }
++
++    fn start(
++        listener: UnixListener,
++        path: &Path,
++        dir: &Path,
++        group: u32,
++        wake: UnixStream,
++        probe: Probe,
++    ) -> io::Result<Self> {
++        chown(path, None, Some(group))?;
++        fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
++        chown(dir, None, Some(group))?;
++        fs::set_permissions(dir, fs::Permissions::from_mode(0o710))?;
++        wake.set_nonblocking(true)?;
++        let (send, requests) = sync_channel(1);
++        let closing = Arc::new(AtomicBool::new(false));
++        let worker = Worker {
++            send,
++            wake,
++            probe,
++            last_scan: None,
++            closing: closing.clone(),
++        };
++        thread::Builder::new()
++            .name("media-sdk".into())
++            .spawn(move || worker.run(listener))?;
++        Ok(Self {
++            requests,
++            path: path.into(),
++            closing,
++        })
++    }
++}
++
++impl Drop for Server {
++    fn drop(&mut self) {
++        self.closing.store(true, Ordering::Release);
++        let _ = wake_socket(&self.path);
++        let _ = fs::remove_file(&self.path);
++    }
++}
++
++fn wake_socket(path: &Path) -> rustix::io::Result<()> {
++    let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
++    let fd = net::socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
++    net::connect(&fd, &SocketAddrUnix::new(path)?)
++}
++
++struct Worker {
++    send: SyncSender<Message>,
++    wake: UnixStream,
++    probe: Probe,
++    last_scan: Option<Instant>,
++    closing: Arc<AtomicBool>,
++}
++
++impl Worker {
++    fn run(mut self, listener: UnixListener) {
++        crate::lower_thread_priority();
++        while let Ok((mut socket, _)) = listener.accept() {
++            if self.closing.load(Ordering::Acquire) {
++                break;
++            }
++            let result = self.request(&socket);
++            let response = Response::new(result);
++            let _ = send_response(&mut socket, &response);
++        }
++    }
++
++    fn request(&mut self, socket: &UnixStream) -> Result<Outcome, Error> {
++        let uid = rustix::net::sockopt::socket_peercred(socket)
++            .map_err(|_| Error::InvalidRequest)?
++            .uid
++            .as_raw();
++        let closing = self.closing.clone();
++        let mut input = BufReader::new(TimedInput {
++            socket,
++            closing: &closing,
++            until: Instant::now() + HEADER_TIME,
++        });
++        let mut header = Vec::new();
++        (&mut input)
++            .take(MAX_HEADER + 1)
++            .read_until(b'\n', &mut header)
++            .map_err(|_| Error::InvalidRequest)?;
++        if header.len() as u64 > MAX_HEADER || header.last() != Some(&b'\n') {
++            return Err(Error::InvalidRequest);
++        }
++        let request: Request =
++            serde_json::from_slice(&header).map_err(|_| Error::InvalidRequest)?;
++        if request.version != VERSION {
++            return Err(Error::UnsupportedVersion);
++        }
++        match request.command {
++            Command::Formats => Ok(Outcome::Formats {
++                formats: vec![Format::Mp4H264Aac],
++                max_bytes: MAX_FILE_BYTES,
++            }),
++            Command::Import { id, bytes } => {
++                input.get_mut().until = Instant::now() + UPLOAD_TIME;
++                self.import(uid, &id, bytes, &mut input)
++            }
++            Command::Status { id } => self.status(uid, &id),
++            Command::Rescan => self.rescan(),
++        }
++    }
++
++    fn ask(&self, ask: Ask) -> Result<Answer, Error> {
++        let (reply, receive) = sync_channel(1);
++        let deadline = Instant::now() + HEADER_TIME;
++        self.send
++            .try_send(Message {
++                ask,
++                reply,
++                deadline,
++            })
++            .map_err(|_| Error::Busy)?;
++        // A full notifier already has a byte waiting for the main loop.
++        let _ = (&self.wake).write(&[1]);
++        receive
++            .recv_timeout(HEADER_TIME)
++            .map_err(|_| Error::PlayerUnavailable)?
++    }
++
++    fn store(&self, create: bool) -> Result<Option<Imports>, Error> {
++        let Answer::Source(source) = self.ask(Ask::Source)? else {
++            return Err(Error::PlayerUnavailable);
++        };
++        Imports::open(source, create)
++    }
++
++    fn import(
++        &self,
++        uid: u32,
++        id: &str,
++        bytes: u64,
++        input: &mut impl Read,
++    ) -> Result<Outcome, Error> {
++        let name = filename(uid, id)?;
++        if !(1..=MAX_FILE_BYTES).contains(&bytes) {
++            return Err(Error::InvalidLength);
++        }
++        let store = self.store(true)?.ok_or(Error::StorageUnavailable)?;
++        let mut upload = store.stage(&name, bytes)?;
++        upload.receive(input, bytes, self.probe)?;
++        if self.closing.load(Ordering::Acquire) {
++            return Err(Error::PlayerUnavailable);
++        }
++        self.ask(Ask::Source)?;
++        upload.publish(&name)?;
++        Ok(Outcome::Imported)
++    }
++
++    fn status(&self, uid: u32, id: &str) -> Result<Outcome, Error> {
++        let name = filename(uid, id)?;
++        let missing = Outcome::ImportStatus {
++            state: State::Missing,
++        };
++        let Some(store) = self.store(false)? else {
++            return Ok(missing);
++        };
++        let Some(meta) = store.metadata(&name)? else {
++            return Ok(missing);
++        };
++        let modified_ns = meta
++            .mtime()
++            .saturating_mul(1_000_000_000)
++            .saturating_add(meta.mtime_nsec());
++        let Answer::Indexed(indexed) = self.ask(Ask::Indexed {
++            path: store.path(&name),
++            bytes: meta.len(),
++            modified_ns,
++        })?
++        else {
++            return Err(Error::PlayerUnavailable);
++        };
++        Ok(Outcome::ImportStatus {
++            state: if indexed {
++                State::Indexed
++            } else {
++                State::Pending
++            },
++        })
++    }
++
++    fn rescan(&mut self) -> Result<Outcome, Error> {
++        if self
++            .last_scan
++            .is_some_and(|at| at.elapsed() < RESCAN_INTERVAL)
++        {
++            return Err(Error::Busy);
++        }
++        let Answer::RescanQueued = self.ask(Ask::Rescan)? else {
++            return Err(Error::PlayerUnavailable);
++        };
++        self.last_scan = Some(Instant::now());
++        Ok(Outcome::RescanQueued)
++    }
++}
++
++fn send_response(socket: &mut UnixStream, response: &Response) -> io::Result<()> {
++    socket.set_write_timeout(Some(HEADER_TIME))?;
++    let mut data = serde_json::to_vec(response).map_err(io::Error::other)?;
++    data.push(b'\n');
++    socket.write_all(&data)
++}
++
++struct TimedInput<'a> {
++    socket: &'a UnixStream,
++    closing: &'a AtomicBool,
++    until: Instant,
++}
++
++impl Read for TimedInput<'_> {
++    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
++        let left = self.until.saturating_duration_since(Instant::now());
++        if left.is_zero() || self.closing.load(Ordering::Acquire) {
++            return Err(io::Error::new(
++                io::ErrorKind::TimedOut,
++                "media SDK request deadline",
++            ));
++        }
++        self.socket.set_read_timeout(Some(left))?;
++        self.socket.read(data)
++    }
++}
+diff --git a/crates/reborn-platform/src/storage.rs b/crates/reborn-platform/src/storage.rs
+index 59c8cd3..e237c19 100644
+--- a/crates/reborn-platform/src/storage.rs
++++ b/crates/reborn-platform/src/storage.rs
+@@ -1,4 +1,5 @@
+ #![forbid(unsafe_code)]
++pub(crate) mod media_import;
+ use reborn_core::{MediaSource, Source, Track};
+ use std::{
+     fs,
+diff --git a/crates/reborn-platform/src/storage/media_import.rs b/crates/reborn-platform/src/storage/media_import.rs
+new file mode 100644
+index 0000000..2b1076c
+--- /dev/null
++++ b/crates/reborn-platform/src/storage/media_import.rs
+@@ -0,0 +1,256 @@
++//! Atomically publish completed SDK uploads on a pinned internal media mount.
++use super::descriptor_mount;
++use reborn_core::{MediaSource, Source};
++use rustix::fs::{self as posix, AtFlags, Mode, OFlags, RenameFlags};
++use std::{
++    fs::{self, File, Metadata},
++    io::{self, Read, Seek, SeekFrom},
++    os::{fd::AsRawFd, unix::fs::MetadataExt},
++    path::{Path, PathBuf},
++};
++use y2p_contract::media_sdk::{valid_id, Error};
++
++pub const DIRECTORY: &str = "Imports";
++const STAGING: &str = ".y2-media-sdk-upload";
++const MAX_FILES: usize = 64;
++const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
++
++pub fn filename(uid: u32, id: &str) -> Result<String, Error> {
++    if !valid_id(id) {
++        return Err(Error::InvalidId);
++    }
++    Ok(format!("{uid}-{id}.mp4"))
++}
++
++pub struct Imports {
++    source: Source,
++    root: File,
++    dir: File,
++}
++
++impl Imports {
++    pub fn open(source: Source, create: bool) -> Result<Option<Self>, Error> {
++        if !source.online || source.kind != MediaSource::Internal {
++            return Err(Error::StorageUnavailable);
++        }
++        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
++        let root = File::from(
++            posix::open(&source.root, flags, Mode::empty())
++                .map_err(|_| Error::StorageUnavailable)?,
++        );
++        if source
++            .mount_id
++            .is_some_and(|mount| descriptor_mount(&root).ok() != Some(mount))
++        {
++            return Err(Error::StorageUnavailable);
++        }
++        if create {
++            match posix::mkdirat(&root, DIRECTORY, Mode::from_bits_truncate(0o755)) {
++                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
++                Err(e) => return Err(storage_error(e)),
++            }
++        }
++        let dir = match posix::openat(&root, DIRECTORY, flags, Mode::empty()) {
++            Ok(dir) => File::from(dir),
++            Err(rustix::io::Errno::NOENT) if !create => return Ok(None),
++            Err(_) => return Err(Error::StorageUnavailable),
++        };
++        let root_meta = root.metadata().map_err(|_| Error::Io)?;
++        let dir_meta = dir.metadata().map_err(|_| Error::Io)?;
++        if !same_mount(&root, &dir)?
++            || dir_meta.uid() != root_meta.uid()
++            || (dir_meta.mode() & 0o022) != 0
++        {
++            return Err(Error::StorageUnavailable);
++        }
++        Ok(Some(Self { source, root, dir }))
++    }
++
++    pub fn path(&self, file: &str) -> PathBuf {
++        self.source.root.join(DIRECTORY).join(file)
++    }
++
++    pub fn metadata(&self, file: &str) -> Result<Option<Metadata>, Error> {
++        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
++        let fd = match posix::openat(&self.dir, file, flags, Mode::empty()) {
++            Ok(fd) => File::from(fd),
++            Err(rustix::io::Errno::NOENT) => return Ok(None),
++            Err(_) => return Err(Error::StorageUnavailable),
++        };
++        let meta = fd.metadata().map_err(|_| Error::Io)?;
++        if !meta.is_file() || !same_mount(&self.dir, &fd)? {
++            return Err(Error::StorageUnavailable);
++        }
++        Ok(Some(meta))
++    }
++
++    fn verify_current(&self) -> Result<(), Error> {
++        let current = Self::open(self.source.clone(), false)?.ok_or(Error::StorageUnavailable)?;
++        if !same_directory(&self.root, &current.root)? || !same_directory(&self.dir, &current.dir)?
++        {
++            return Err(Error::StorageUnavailable);
++        }
++        Ok(())
++    }
++
++    fn check_capacity(&self, bytes: u64) -> Result<(), Error> {
++        let space = posix::fstatvfs(&self.dir).map_err(storage_error)?;
++        let total = space.f_blocks.saturating_mul(space.f_frsize);
++        let free = space.f_bavail.saturating_mul(space.f_frsize);
++        if free.saturating_sub(bytes) < (96 * 1024 * 1024).max(total / 10) {
++            return Err(Error::StorageFull);
++        }
++        let entries = fs::read_dir(fd_path(&self.dir)).map_err(|_| Error::Io)?;
++        let mut used = 0u64;
++        for (count, entry) in entries.enumerate() {
++            let entry = entry.map_err(|_| Error::Io)?;
++            if count >= MAX_FILES {
++                return Err(Error::StorageFull);
++            }
++            if entry.file_type().map_err(|_| Error::Io)?.is_file() {
++                used = used.saturating_add(entry.metadata().map_err(|_| Error::Io)?.len());
++            }
++        }
++        if used.saturating_add(bytes) > MAX_TOTAL_BYTES {
++            return Err(Error::StorageFull);
++        }
++        Ok(())
++    }
++
++    pub fn stage(&self, name: &str, bytes: u64) -> Result<Upload<'_>, Error> {
++        match posix::statat(&self.dir, name, AtFlags::SYMLINK_NOFOLLOW) {
++            Ok(_) => return Err(Error::Exists),
++            Err(rustix::io::Errno::NOENT) => {}
++            Err(e) => return Err(storage_error(e)),
++        }
++        // One broker owns this reserved name. A restart may leave an unindexed partial.
++        match posix::unlinkat(&self.dir, STAGING, AtFlags::empty()) {
++            Ok(()) | Err(rustix::io::Errno::NOENT) => {}
++            Err(e) => return Err(storage_error(e)),
++        }
++        self.check_capacity(bytes)?;
++        let flags =
++            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
++        let file = posix::openat(&self.dir, STAGING, flags, Mode::from_bits_truncate(0o644))
++            .map_err(storage_error)?;
++        Ok(Upload {
++            store: self,
++            file: File::from(file),
++            published: false,
++        })
++    }
++}
++
++fn fd_path(file: &File) -> PathBuf {
++    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
++}
++
++fn same_mount(a: &File, b: &File) -> Result<bool, Error> {
++    let mount = |file| descriptor_mount(file).map_err(|_| Error::StorageUnavailable);
++    Ok(mount(a)? == mount(b)?)
++}
++
++fn same_directory(a: &File, b: &File) -> Result<bool, Error> {
++    let identity = |file: &File| file.metadata().map(|m| (m.dev(), m.ino()));
++    Ok(same_mount(a, b)?
++        && identity(a).map_err(|_| Error::Io)? == identity(b).map_err(|_| Error::Io)?)
++}
++
++fn storage_error(error: rustix::io::Errno) -> Error {
++    match error {
++        rustix::io::Errno::NOSPC | rustix::io::Errno::DQUOT => Error::StorageFull,
++        rustix::io::Errno::ROFS => Error::StorageUnavailable,
++        rustix::io::Errno::EXIST => Error::Exists,
++        _ => Error::Io,
++    }
++}
++
++pub struct Upload<'a> {
++    store: &'a Imports,
++    file: File,
++    published: bool,
++}
++
++impl Upload<'_> {
++    pub fn receive(
++        &mut self,
++        reader: &mut impl Read,
++        length: u64,
++        probe: impl FnOnce(&Path) -> Result<(), Error>,
++    ) -> Result<(), Error> {
++        let mut payload = reader.take(length);
++        let copied = io::copy(&mut payload, &mut self.file).map_err(|e| {
++            e.raw_os_error().map_or(Error::Incomplete, |n| {
++                match storage_error(rustix::io::Errno::from_raw_os_error(n)) {
++                    Error::Io => Error::Incomplete,
++                    error => error,
++                }
++            })
++        })?;
++        if copied != length || reader.read(&mut [0]).map_err(|_| Error::Incomplete)? != 0 {
++            return Err(Error::Incomplete);
++        }
++        self.file.sync_all().map_err(|_| Error::Io)?;
++        if !complete_mp4(&mut self.file, length).map_err(|_| Error::UnsupportedMedia)? {
++            return Err(Error::UnsupportedMedia);
++        }
++        probe(&fd_path(&self.file))
++    }
++
++    pub fn publish(mut self, name: &str) -> Result<(), Error> {
++        self.store.verify_current()?;
++        let dir = &self.store.dir;
++        let staged = self
++            .store
++            .metadata(STAGING)?
++            .ok_or(Error::StorageUnavailable)?;
++        let current = self.file.metadata().map_err(|_| Error::Io)?;
++        if staged.ino() != current.ino() || staged.dev() != current.dev() {
++            return Err(Error::StorageUnavailable);
++        }
++        posix::renameat_with(dir, STAGING, dir, name, RenameFlags::NOREPLACE)
++            .map_err(storage_error)?;
++        self.published = true;
++        dir.sync_all().map_err(|_| Error::Io)
++    }
++}
++
++impl Drop for Upload<'_> {
++    fn drop(&mut self) {
++        if !self.published {
++            let _ = posix::unlinkat(&self.store.dir, STAGING, AtFlags::empty());
++        }
++    }
++}
++
++// A fast-start MP4 can report good metadata even if its final media box was cut short.
++fn complete_mp4(file: &mut File, length: u64) -> io::Result<bool> {
++    let (mut offset, mut movie, mut media) = (0, false, false);
++    for _ in 0..1024 {
++        if offset == length {
++            return Ok(movie && media);
++        }
++        file.seek(SeekFrom::Start(offset))?;
++        let mut header = [0; 8];
++        file.read_exact(&mut header)?;
++        let tag = [header[4], header[5], header[6], header[7]];
++        if offset == 0 && &tag != b"ftyp" {
++            return Ok(false);
++        }
++        let (size, min) = match u32::from_be_bytes([header[0], header[1], header[2], header[3]]) {
++            1 => {
++                file.read_exact(&mut header)?;
++                (u64::from_be_bytes(header), 16)
++            }
++            0 => return Ok(false),
++            size => (u64::from(size), 8),
++        };
++        if size < min || size > length - offset {
++            return Ok(false);
++        }
++        movie |= &tag == b"moov" && size > min;
++        media |= &tag == b"mdat" && size > min;
++        offset += size;
++    }
++    Ok(false)
++}
+diff --git a/crates/y2p-contract/src/lib.rs b/crates/y2p-contract/src/lib.rs
+index a7e3d1f..94543c2 100644
+--- a/crates/y2p-contract/src/lib.rs
++++ b/crates/y2p-contract/src/lib.rs
+@@ -11,6 +11,7 @@
+ //! `tests/golden` are the Python platform's own output.
+ // SPDX-License-Identifier: MIT
+ pub mod lenient;
++pub mod media_sdk;
+ pub mod network;
+ pub mod power;
+ pub mod radio;
+diff --git a/crates/y2p-contract/src/media_sdk.rs b/crates/y2p-contract/src/media_sdk.rs
+new file mode 100644
+index 0000000..5f508e3
+--- /dev/null
++++ b/crates/y2p-contract/src/media_sdk.rs
+@@ -0,0 +1,131 @@
++//! Wire contract for the optional, local media import service.
++// SPDX-License-Identifier: MIT
++use serde::{Deserialize, Serialize};
++
++pub const VERSION: u8 = 1;
++pub const MAX_HEADER: u64 = 1024;
++pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
++pub const MAX_ID_BYTES: usize = 48;
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Request {
++    pub version: u8,
++    pub command: Command,
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
++pub enum Command {
++    Formats,
++    Import { id: String, bytes: u64 },
++    Rescan,
++    Status { id: String },
++}
++
++/// IDs are scoped to the caller's effective Unix UID. They are not file paths.
++pub fn valid_id(id: &str) -> bool {
++    let mut bytes = id.bytes();
++    id.len() <= MAX_ID_BYTES
++        && bytes
++            .next()
++            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
++        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum State {
++    Missing,
++    Pending,
++    Indexed,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Error {
++    UnsupportedVersion,
++    InvalidRequest,
++    InvalidId,
++    InvalidLength,
++    Incomplete,
++    UnsupportedMedia,
++    Exists,
++    StorageUnavailable,
++    StorageFull,
++    Busy,
++    PlayerUnavailable,
++    Io,
++}
++
++#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
++pub struct Response {
++    pub version: u8,
++    pub result: Outcome,
++}
++
++#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum Outcome {
++    Formats {
++        formats: Vec<Format>,
++        max_bytes: u64,
++    },
++    Imported,
++    RescanQueued,
++    ImportStatus {
++        state: State,
++    },
++    Error {
++        code: Error,
++    },
++}
++
++#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Format {
++    Mp4H264Aac,
++}
++
++impl Response {
++    pub fn new(result: Result<Outcome, Error>) -> Self {
++        Self {
++            version: VERSION,
++            result: result.unwrap_or_else(|code| Outcome::Error { code }),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn public_requests_are_strict_and_responses_are_versioned() {
++        let req = br#"{"version":1,"command":{"op":"import","id":"intro","bytes":17}}"#;
++        let request: Request = serde_json::from_slice(req).unwrap();
++        assert_eq!(request.version, VERSION);
++        assert!(matches!(request.command, Command::Import { id, bytes: 17 } if id == "intro"));
++        let invalid = br#"{"version":1,"command":{"op":"status","id":"intro","path":"/"}} "#;
++        assert!(serde_json::from_slice::<Request>(invalid).is_err());
++        let response = Response::new(Ok(Outcome::ImportStatus {
++            state: State::Indexed,
++        }));
++        let encoded = serde_json::to_string(&response).unwrap();
++        assert_eq!(
++            encoded,
++            r#"{"version":1,"result":{"status":"import_status","state":"indexed"}}"#
++        );
++    }
++
++    #[test]
++    fn identifiers_are_single_ascii_components() {
++        for id in ["intro", "0", "mine-2_x"] {
++            assert!(valid_id(id));
++        }
++        for id in ["", ".", "..", "a/b", "a\\b", "-a", "A", "a.mp4", "a\n"] {
++            assert!(!valid_id(id));
++        }
++        assert!(!valid_id(&"a".repeat(MAX_ID_BYTES + 1)));
++    }
++}
+diff --git a/tests/media_sdk.py b/tests/media_sdk.py
+new file mode 100644
+index 0000000..d9aa873
+--- /dev/null
++++ b/tests/media_sdk.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python3
++"""Exercise the local media SDK through a running headless Reborn."""
++
++import json
++import os
++from pathlib import Path
++import socket
++import subprocess
++import sys
++import tempfile
++import time
++
++
++def call(path, op, *, raw=None, payload=b"", version=1, **fields):
++    with socket.socket(socket.AF_UNIX) as connection:
++        connection.settimeout(10)
++        connection.connect(str(path))
++        header = json.dumps({"version": version, "command": {"op": op, **fields}}).encode()
++        connection.sendall((raw if raw is not None else header) + b"\n" + payload)
++        connection.shutdown(socket.SHUT_WR)
++        with connection.makefile("rb") as response:
++            result = json.loads(response.readline(1024))
++        assert result["version"] == 1, result
++        return result["result"]
++
++
++def check(path, op, expected, **fields):
++    result = call(path, op, **fields)
++    assert result == expected, (op, result, expected)
++
++
++def denied(path, op, code, **fields):
++    check(path, op, {"status": "error", "code": code}, **fields)
++
++
++def ready(path, player, log):
++    for _ in range(150):
++        if player.poll() is not None:
++            raise AssertionError(log.read_text(errors="replace"))
++        if path.is_socket():
++            return
++        time.sleep(0.1)
++    raise AssertionError("Reborn did not open its socket")
++
++
++def exercise(path, music, sample, example):
++    payload = sample.read_bytes()
++    imports = music / "Imports"
++    imports.symlink_to(music.parent)
++    denied(path, "import", "storage_unavailable", id="escape", bytes=len(payload))
++    imports.unlink()
++    check(path, "formats", {
++        "status": "formats", "formats": ["mp4_h264_aac"], "max_bytes": 64 * 1024 * 1024,
++    })
++    denied(path, "formats", "unsupported_version", version=2)
++    denied(path, "formats", "invalid_request", raw=b"{" + b" " * 1023)
++    denied(path, "formats", "invalid_request", raw=b'{"version":1,"command":{"op":"formats","path":"/"}}')
++    denied(path, "status", "invalid_id", id="../escape")
++    denied(path, "import", "invalid_length", id="large", bytes=64 * 1024 * 1024 + 1)
++    denied(path, "import", "incomplete", id="short", bytes=12, payload=b"short")
++    denied(path, "import", "incomplete", id="extra", bytes=1, payload=b"extra")
++    denied(path, "import", "unsupported_media", id="bad", bytes=12, payload=b"not an mp4!!")
++    denied(path, "import", "unsupported_media", id="cut", bytes=len(payload)-1, payload=payload[:-1])
++    assert list(imports.iterdir()) == [], list(imports.iterdir())
++    target = imports / f"{os.geteuid()}-sample.mp4"
++    target.symlink_to(sample)
++    denied(path, "status", "storage_unavailable", id="sample")
++    denied(path, "import", "exists", id="sample", bytes=len(payload))
++    target.unlink()
++
++    with socket.socket(socket.AF_UNIX) as unfinished:
++        unfinished.connect(str(path))
++        header = {"version": 1, "command": {"op": "import", "id": "stalled", "bytes": len(payload)}}
++        unfinished.sendall(json.dumps(header).encode() + b"\n" + payload[:10])
++        staged = imports / ".y2-media-sdk-upload"
++        for _ in range(50):
++            if staged.is_file():
++                break
++            time.sleep(0.02)
++        assert staged.is_file() and not (imports / f"{os.geteuid()}-stalled.mp4").exists()
++    check(path, "status", {"status": "import_status", "state": "missing"}, id="stalled")
++
++    subprocess.run([str(example), str(sample), "sample"], check=True, timeout=75,
++                   env=dict(os.environ, Y2_MEDIA_SOCKET=str(path)))
++    assert target.read_bytes() == payload
++    check(path, "status", {"status": "import_status", "state": "indexed"}, id="sample")
++    denied(path, "rescan", "busy")
++    denied(path, "import", "exists", id="sample", bytes=len(payload))
++    assert target.read_bytes() == payload
++
++
++def main(binary, sample, example):
++    with tempfile.TemporaryDirectory(prefix="y2sdk-", dir="/tmp") as scratch:
++        base = Path(scratch)
++        state = base / "state"
++        state.mkdir()
++        settings = state / "media-sdk.json"
++        settings.write_text(json.dumps({"group": os.getegid()}))
++        settings.chmod(0o600)
++        music = base / "music"
++        public = base / "media-sdk/media.sock"
++        stderr = base / "reborn.log"
++        command = [str(binary), "--headless", "--data-dir", str(base), "--music-dir", str(music),
++                   "--socket", str(base / "control.sock")]
++        with stderr.open("w") as log, subprocess.Popen(command, stdout=log, stderr=log) as player:
++            try:
++                ready(public, player, stderr)
++                assert public.stat().st_mode & 0o777 == 0o660
++                assert public.parent.stat().st_mode & 0o777 == 0o710
++                exercise(public, music, sample, example)
++            finally:
++                player.terminate()
++                player.wait(timeout=10)
++
++
++if __name__ == "__main__":
++    main(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:]))

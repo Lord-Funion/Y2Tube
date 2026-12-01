@@ -1,0 +1,476 @@
+diff --git a/docs/developer/README.md b/docs/developer/README.md
+index d041f28d..f8f920f2 100644
+--- a/docs/developer/README.md
++++ b/docs/developer/README.md
+@@ -15,6 +15,7 @@ they communicate through the CLI's JSON interface.
+ - [Platform architecture and API](../architecture/platform-api-v1.md)
+ - [Command inventory](../../platform/CONTRACT.md) and [machine-readable inventory](../../platform/contract.json)
+ - [Canonical Rust types](../../platform/crates/y2p-contract/src/lib.rs)
++- [Proposed local video import API and example](media-sdk-v1.md)
+ - [Build instructions](../BUILDING.md)
+ - [Reborn development instructions](https://github.com/SchulzCode/Y2Reborn/blob/main/readme.md)
+ 
+diff --git a/docs/developer/media-sdk-v1.md b/docs/developer/media-sdk-v1.md
+new file mode 100644
+index 00000000..bc7dc931
+--- /dev/null
++++ b/docs/developer/media-sdk-v1.md
+@@ -0,0 +1,120 @@
++# Local video import API v1
++
++This opt-in interface lets an independent Linux process hand finished local videos to
++Reborn. The current proposal requires paired Y2Linux and Y2Reborn changes. Its wire
++types are in `platform/crates/y2p-contract/src/media_sdk.rs`.
++
++## Enable and install
++
++On a development device running a Reborn build with the media SDK, the owner
++administrator assigns the app a dedicated Unix user and grants it membership in a
++local media-import group. Use the group's numeric GID in the following example,
++where `1234` stands for that GID. Run the setup as the owner administrator after
++`/data` has mounted.
++
++```sh
++umask 077
++printf '%s\n' '{"group":1234}' > /data/reborn/state/media-sdk.json
++chmod 0600 /data/reborn/state/media-sdk.json
++```
++
++Restart Reborn using the development device's normal service procedure. The
++settings file and its state directory must be owned by the service account. The
++socket is `/run/y2-media-sdk/media.sock` with mode `0660` and its parent has
++mode `0710`. A client runs with its assigned UID and group. Linux applies access
++at connection time, and Reborn gets the UID from peer credentials. All clients
++running under the same UID share one import namespace, so use separate UIDs for
++apps that should not share it. Core platform and Reborn control sockets retain
++their existing access rules.
++
++To disable the endpoint, remove the settings file and restart Reborn. To
++uninstall the example, remove its executable and revoke its media-group access.
++The owner can remove any unwanted imports through the normal library and media
++management tools. Disable the endpoint before retiring and recycling an app UID.
++
++## Protocol
++
++Connect to the Unix stream socket for each request. Send a UTF-8 JSON object
++followed by LF. The entire header takes at most 1,024 bytes. For `import`, send
++exactly the declared number of raw bytes after the header and finish by
++half-closing the write side. Read one newline-terminated JSON reply and close
++the connection. Field order is immaterial. Unknown request fields fail
++validation. Check the response version before acting on its result.
++
++| Operation | JSON request at version 1 | Successful `result` |
++| --- | --- | --- |
++| Find supported formats | `{"version":1,"command":{"op":"formats"}}` | `{"status":"formats","formats":["mp4_h264_aac"],"max_bytes":67108864}` |
++| Import | `{"version":1,"command":{"op":"import","id":"sample","bytes":12345}}` | `{"status":"imported"}` |
++| Queue library rescan | `{"version":1,"command":{"op":"rescan"}}` | `{"status":"rescan_queued"}` |
++| Check import state | `{"version":1,"command":{"op":"status","id":"sample"}}` | `{"status":"import_status","state":"indexed"}` |
++
++The response wraps the shown result as `{"version":1,"result":{...}}`.
++`status` returns `missing` if the caller's import is absent, `pending` if the
++file has been published but the current video catalog does not contain it, and
++`indexed` when Reborn has published a matching Videos entry. A queued rescan
++is asynchronous. Check state at a modest interval with an overall deadline.
++
++IDs contain 1 to 48 lowercase ASCII letters, digits, hyphens, or underscores,
++starting with a letter or digit. The broker derives the filename from the peer
++UID and ID under the active internal library's `Imports` directory. Clients
++send bytes instead of a source or destination path. The broker checks the
++container's declared box lengths and the existing media probe's codec result.
++Only completed H.264/AAC MP4 files with explicit box lengths are accepted.
++
++An upload takes at most 64 MiB. The service processes one request at a time,
++has a two-second header deadline and a 60-second transfer deadline, and spaces
++accepted rescan requests at least 15 seconds apart. It allows at most 64
++entries and 1 GiB in `Imports`, keeping the greater of 96 MiB and 10% of the
++filesystem free at upload admission. A partial upload uses a reserved staging
++name that the library scanner does not index. Reborn publishes the finished
++file atomically without replacing an existing file.
++
++### Errors
++
++Errors have result shape `{"status":"error","code":"invalid_id"}`. Treat
++unknown codes as errors.
++
++| Code | Meaning or action |
++| --- | --- |
++| `unsupported_version` | Use a mutually supported wire version. |
++| `invalid_request` | Check header framing, keys and types. |
++| `invalid_id`, `invalid_length` | Check the ID and the size reported by `formats`. |
++| `incomplete`, `unsupported_media` | Check the delivered bytes and the source format. |
++| `exists` | The ID is already occupied. Use `status` after an uncertain retry. |
++| `storage_unavailable`, `storage_full` | Check the internal media mount or ask the owner to free space. |
++| `busy`, `player_unavailable` | Retry with bounded delay. An existing scan, sleep preparation or player startup can cause a temporary rejection. |
++| `io` | The filesystem operation failed. Use `status` to resolve an uncertain publish result. |
++
++An absent socket or permission-denied connection is a local OS error. An
++interrupted upload does not invalidate an existing import. Version 1 provides
++no playback, deletion, foreground, radio or power commands and creates no
++wake or network lease.
++
++## Run the example
++
++The Rust CLI streams a finished local file, asks for a rescan and waits for it
++to appear in the catalog. Use a video you created or are authorized to import.
++In a host development setup, Reborn's headless socket under the scratch data
++directory can be selected with `Y2_MEDIA_SOCKET`.
++
++```sh
++cd platform
++cargo build --locked -p y2-media-import-example
++./target/debug/y2-media-import-example sample.mp4 sample
++```
++
++For Y2, use the pinned Rust toolchain and the ARM hard-float linker and sysroot
++from your Y2Linux Buildroot SDK. Set
++`CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER` to the SDK's
++`arm-buildroot-linux-gnueabihf-gcc` before building.
++
++```sh
++cd platform
++cargo build --locked --release --target armv7-unknown-linux-gnueabihf \
++  -p y2-media-import-example
++file target/armv7-unknown-linux-gnueabihf/release/y2-media-import-example
++```
++
++Transfer the executable to the development device outside the firmware and run
++it as the assigned ordinary user. Select the resulting item in Reborn's Videos
++shelf to play it.
+diff --git a/platform/Cargo.lock b/platform/Cargo.lock
+index b8a3c21f..3a9bb220 100644
+--- a/platform/Cargo.lock
++++ b/platform/Cargo.lock
+@@ -418,6 +418,14 @@ version = "0.52.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+ 
++[[package]]
++name = "y2-media-import-example"
++version = "0.1.0"
++dependencies = [
++ "serde_json",
++ "y2p-contract",
++]
++
+ [[package]]
+ name = "y2-platform"
+ version = "0.1.0"
+diff --git a/platform/Cargo.toml b/platform/Cargo.toml
+index 298318e3..6350a999 100644
+--- a/platform/Cargo.toml
++++ b/platform/Cargo.toml
+@@ -2,7 +2,7 @@
+ # binary is installed as /usr/sbin/y2-platform; subcommands not ported yet run the Python platform.
+ [workspace]
+ resolver = "2"
+-members = ["crates/*"]
++members = ["crates/*", "examples/media-import"]
+ 
+ [workspace.package]
+ version = "0.1.0"
+diff --git a/platform/crates/y2p-contract/src/lib.rs b/platform/crates/y2p-contract/src/lib.rs
+index a7e3d1f9..94543c2f 100644
+--- a/platform/crates/y2p-contract/src/lib.rs
++++ b/platform/crates/y2p-contract/src/lib.rs
+@@ -11,6 +11,7 @@
+ //! `tests/golden` are the Python platform's own output.
+ // SPDX-License-Identifier: MIT
+ pub mod lenient;
++pub mod media_sdk;
+ pub mod network;
+ pub mod power;
+ pub mod radio;
+diff --git a/platform/crates/y2p-contract/src/media_sdk.rs b/platform/crates/y2p-contract/src/media_sdk.rs
+new file mode 100644
+index 00000000..5f508e3c
+--- /dev/null
++++ b/platform/crates/y2p-contract/src/media_sdk.rs
+@@ -0,0 +1,131 @@
++//! Wire contract for the optional, local media import service.
++// SPDX-License-Identifier: MIT
++use serde::{Deserialize, Serialize};
++
++pub const VERSION: u8 = 1;
++pub const MAX_HEADER: u64 = 1024;
++pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
++pub const MAX_ID_BYTES: usize = 48;
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Request {
++    pub version: u8,
++    pub command: Command,
++}
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
++pub enum Command {
++    Formats,
++    Import { id: String, bytes: u64 },
++    Rescan,
++    Status { id: String },
++}
++
++/// IDs are scoped to the caller's effective Unix UID. They are not file paths.
++pub fn valid_id(id: &str) -> bool {
++    let mut bytes = id.bytes();
++    id.len() <= MAX_ID_BYTES
++        && bytes
++            .next()
++            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
++        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum State {
++    Missing,
++    Pending,
++    Indexed,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Error {
++    UnsupportedVersion,
++    InvalidRequest,
++    InvalidId,
++    InvalidLength,
++    Incomplete,
++    UnsupportedMedia,
++    Exists,
++    StorageUnavailable,
++    StorageFull,
++    Busy,
++    PlayerUnavailable,
++    Io,
++}
++
++#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
++pub struct Response {
++    pub version: u8,
++    pub result: Outcome,
++}
++
++#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum Outcome {
++    Formats {
++        formats: Vec<Format>,
++        max_bytes: u64,
++    },
++    Imported,
++    RescanQueued,
++    ImportStatus {
++        state: State,
++    },
++    Error {
++        code: Error,
++    },
++}
++
++#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Format {
++    Mp4H264Aac,
++}
++
++impl Response {
++    pub fn new(result: Result<Outcome, Error>) -> Self {
++        Self {
++            version: VERSION,
++            result: result.unwrap_or_else(|code| Outcome::Error { code }),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn public_requests_are_strict_and_responses_are_versioned() {
++        let req = br#"{"version":1,"command":{"op":"import","id":"intro","bytes":17}}"#;
++        let request: Request = serde_json::from_slice(req).unwrap();
++        assert_eq!(request.version, VERSION);
++        assert!(matches!(request.command, Command::Import { id, bytes: 17 } if id == "intro"));
++        let invalid = br#"{"version":1,"command":{"op":"status","id":"intro","path":"/"}} "#;
++        assert!(serde_json::from_slice::<Request>(invalid).is_err());
++        let response = Response::new(Ok(Outcome::ImportStatus {
++            state: State::Indexed,
++        }));
++        let encoded = serde_json::to_string(&response).unwrap();
++        assert_eq!(
++            encoded,
++            r#"{"version":1,"result":{"status":"import_status","state":"indexed"}}"#
++        );
++    }
++
++    #[test]
++    fn identifiers_are_single_ascii_components() {
++        for id in ["intro", "0", "mine-2_x"] {
++            assert!(valid_id(id));
++        }
++        for id in ["", ".", "..", "a/b", "a\\b", "-a", "A", "a.mp4", "a\n"] {
++            assert!(!valid_id(id));
++        }
++        assert!(!valid_id(&"a".repeat(MAX_ID_BYTES + 1)));
++    }
++}
+diff --git a/platform/examples/media-import/Cargo.toml b/platform/examples/media-import/Cargo.toml
+new file mode 100644
+index 00000000..658ca90d
+--- /dev/null
++++ b/platform/examples/media-import/Cargo.toml
+@@ -0,0 +1,10 @@
++[package]
++name = "y2-media-import-example"
++version.workspace = true
++edition.workspace = true
++license.workspace = true
++publish = false
++
++[dependencies]
++serde_json.workspace = true
++y2p-contract = { path = "../../crates/y2p-contract" }
+diff --git a/platform/examples/media-import/src/linux.rs b/platform/examples/media-import/src/linux.rs
+new file mode 100644
+index 00000000..921e6a78
+--- /dev/null
++++ b/platform/examples/media-import/src/linux.rs
+@@ -0,0 +1,115 @@
++use std::{
++    env,
++    fs::File,
++    io::{self, BufRead, BufReader, Read, Write},
++    net::Shutdown,
++    os::unix::net::UnixStream,
++    path::PathBuf,
++    thread,
++    time::{Duration, Instant},
++};
++use y2p_contract::media_sdk::{
++    valid_id, Command, Error, Outcome, Request, Response, State, MAX_HEADER, VERSION,
++};
++
++type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
++const DEFAULT_SOCKET: &str = "/run/y2-media-sdk/media.sock";
++
++pub fn run() -> Result<()> {
++    let args: Vec<_> = env::args_os().skip(1).collect();
++    let [file, id] = args.as_slice() else {
++        return Err("usage: y2-media-import-example FILE.mp4 IMPORT_ID".into());
++    };
++    let id = id
++        .to_str()
++        .filter(|id| valid_id(id))
++        .ok_or("invalid import ID")?;
++    let socket =
++        env::var_os("Y2_MEDIA_SOCKET").map_or_else(|| DEFAULT_SOCKET.into(), PathBuf::from);
++    let mut file = File::open(file)?;
++    let metadata = file.metadata()?;
++    if !metadata.is_file() {
++        return Err("an ordinary completed MP4 file is required".into());
++    }
++    let bytes = metadata.len();
++    let Outcome::Formats { max_bytes, .. } = call(&socket, Command::Formats, None)? else {
++        return Err("media service did not report formats".into());
++    };
++    if !(1..=max_bytes).contains(&bytes) {
++        return Err(format!("input must be 1 to {max_bytes} bytes").into());
++    }
++    let command = Command::Import {
++        id: id.into(),
++        bytes,
++    };
++    let outcome = call(&socket, command, Some((&mut file, bytes)))?;
++    if outcome != Outcome::Imported {
++        return Err(format!("import failed: {outcome:?}").into());
++    }
++    println!("Imported {id}. Waiting for Reborn to index it.");
++    wait_for_index(&socket, id)?;
++    println!("{id} is available on Reborn's Videos shelf.");
++    Ok(())
++}
++
++fn call(
++    path: &std::path::Path,
++    command: Command,
++    file: Option<(&mut File, u64)>,
++) -> Result<Outcome> {
++    let mut socket = UnixStream::connect(path)?;
++    let timeout = Duration::from_secs(if file.is_some() { 70 } else { 5 });
++    socket.set_read_timeout(Some(timeout))?;
++    socket.set_write_timeout(Some(timeout))?;
++    serde_json::to_writer(
++        &socket,
++        &Request {
++            version: VERSION,
++            command,
++        },
++    )?;
++    socket.write_all(b"\n")?;
++    if let Some((file, length)) = file {
++        if io::copy(&mut file.take(length), &mut socket)? != length {
++            return Err("input shrank during import".into());
++        }
++    }
++    socket.shutdown(Shutdown::Write)?;
++    let mut header = Vec::new();
++    BufReader::new(&socket)
++        .take(MAX_HEADER + 1)
++        .read_until(b'\n', &mut header)?;
++    if header.len() as u64 > MAX_HEADER || header.last() != Some(&b'\n') {
++        return Err("invalid media SDK response framing".into());
++    }
++    let response: Response = serde_json::from_slice(&header)?;
++    if response.version != VERSION {
++        return Err("unsupported media SDK response version".into());
++    }
++    Ok(response.result)
++}
++
++fn wait_for_index(socket: &std::path::Path, id: &str) -> Result<()> {
++    let until = Instant::now() + Duration::from_secs(60);
++    let mut scan_queued = false;
++    while Instant::now() < until {
++        if !scan_queued {
++            match call(socket, Command::Rescan, None)? {
++                Outcome::RescanQueued => scan_queued = true,
++                Outcome::Error { code: Error::Busy } => (),
++                outcome => return Err(format!("scan failed: {outcome:?}").into()),
++            }
++        }
++        match call(socket, Command::Status { id: id.into() }, None)? {
++            Outcome::ImportStatus {
++                state: State::Indexed,
++            } => return Ok(()),
++            Outcome::ImportStatus {
++                state: State::Pending,
++            } => (),
++            outcome => return Err(format!("indexing failed: {outcome:?}").into()),
++        }
++        thread::sleep(Duration::from_secs(1));
++    }
++    Err("library indexing did not finish in 60 seconds; the import still exists".into())
++}
+diff --git a/platform/examples/media-import/src/main.rs b/platform/examples/media-import/src/main.rs
+new file mode 100644
+index 00000000..9ba944e6
+--- /dev/null
++++ b/platform/examples/media-import/src/main.rs
+@@ -0,0 +1,14 @@
++//! Complete local upload and indexing from a standalone native application.
++#[cfg(target_os = "linux")]
++mod linux;
++
++#[cfg(target_os = "linux")]
++fn main() -> Result<(), Box<dyn std::error::Error>> {
++    linux::run()
++}
++
++#[cfg(not(target_os = "linux"))]
++fn main() {
++    eprintln!("This example needs Linux and the Y2Linux local media socket.");
++    std::process::exit(1);
++}
