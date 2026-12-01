@@ -182,10 +182,10 @@ index a7e3d1f9..94543c2f 100644
  pub mod radio;
 diff --git a/platform/crates/y2p-contract/src/media_sdk.rs b/platform/crates/y2p-contract/src/media_sdk.rs
 new file mode 100644
-index 00000000..5f508e3c
+index 00000000..e44440d7
 --- /dev/null
 +++ b/platform/crates/y2p-contract/src/media_sdk.rs
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,135 @@
 +//! Wire contract for the optional, local media import service.
 +// SPDX-License-Identifier: MIT
 +use serde::{Deserialize, Serialize};
@@ -205,9 +205,9 @@ index 00000000..5f508e3c
 +#[derive(Debug, Serialize, Deserialize)]
 +#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 +pub enum Command {
-+    Formats,
++    Formats {},
 +    Import { id: String, bytes: u64 },
-+    Rescan,
++    Rescan {},
 +    Status { id: String },
 +}
 +
@@ -296,6 +296,10 @@ index 00000000..5f508e3c
 +        assert!(matches!(request.command, Command::Import { id, bytes: 17 } if id == "intro"));
 +        let invalid = br#"{"version":1,"command":{"op":"status","id":"intro","path":"/"}} "#;
 +        assert!(serde_json::from_slice::<Request>(invalid).is_err());
++        for op in ["formats", "rescan"] {
++            let input = format!(r#"{{"version":1,"command":{{"op":"{op}","path":"/"}}}}"#);
++            assert!(serde_json::from_str::<Request>(&input).is_err());
++        }
 +        let response = Response::new(Ok(Outcome::ImportStatus {
 +            state: State::Indexed,
 +        }));
@@ -335,7 +339,7 @@ index 00000000..658ca90d
 +y2p-contract = { path = "../../crates/y2p-contract" }
 diff --git a/platform/examples/media-import/src/linux.rs b/platform/examples/media-import/src/linux.rs
 new file mode 100644
-index 00000000..921e6a78
+index 00000000..9e926cdd
 --- /dev/null
 +++ b/platform/examples/media-import/src/linux.rs
 @@ -0,0 +1,115 @@
@@ -373,7 +377,7 @@ index 00000000..921e6a78
 +        return Err("an ordinary completed MP4 file is required".into());
 +    }
 +    let bytes = metadata.len();
-+    let Outcome::Formats { max_bytes, .. } = call(&socket, Command::Formats, None)? else {
++    let Outcome::Formats { max_bytes, .. } = call(&socket, Command::Formats {}, None)? else {
 +        return Err("media service did not report formats".into());
 +    };
 +    if !(1..=max_bytes).contains(&bytes) {
@@ -435,7 +439,7 @@ index 00000000..921e6a78
 +    let mut scan_queued = false;
 +    while Instant::now() < until {
 +        if !scan_queued {
-+            match call(socket, Command::Rescan, None)? {
++            match call(socket, Command::Rescan {}, None)? {
 +                Outcome::RescanQueued => scan_queued = true,
 +                Outcome::Error { code: Error::Busy } => (),
 +                outcome => return Err(format!("scan failed: {outcome:?}").into()),
