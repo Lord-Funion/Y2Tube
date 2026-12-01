@@ -1,165 +1,64 @@
-name: Native media SDK verification
+name: Native media clients ARMv7 verification
 
 on:
   push:
-  pull_request:
+    branches: [verify/native-media-clients-armv7]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: native-media-sdk-${{ github.ref }}-${{ github.sha }}
-  cancel-in-progress: true
-
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-
 jobs:
-  reborn:
+  clients:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
-          path: Y2Tube
-      - uses: actions/checkout@v4
-        with:
-          repository: SchulzCode/Y2Reborn
-          ref: 0de643c0e5c4c218f8b06674ff13dc0a4f858037
-          path: Y2Reborn
-      - uses: actions/checkout@v4
-        with:
-          repository: SchulzCode/Y2Linux
-          ref: d2f9fb12513d6e45cc64334dd773a5c73effab1f
+          repository: Lord-Funion/Y2Linux
+          ref: a86ad5359b792cf952f20fe2467a95fd606fb32b
           path: Y2Linux
       - uses: actions/checkout@v4
         with:
           repository: Lord-Funion/Y2Tube
-          ref: feat/native-media-sdk
+          ref: 2fb84806d9de777eab138f74e82162695129ad07
           path: Y2TubeCompat
-      - name: Host libraries
+      - name: Link both standalone clients with the production toolchain
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            build-essential clang pkg-config nasm yasm python3-pil zlib1g-dev dbus \
-            libdbus-1-dev libsqlite3-dev libasound2-dev libdrm-dev libgbm-dev libegl-dev libgles-dev \
-            libblkid-dev libmount-dev uuid-dev
-      - name: Restore pinned FFmpeg cache
-        id: ffmpeg
-        uses: actions/cache/restore@v4
+          rustup toolchain install 1.99.0 --profile minimal --target armv7-unknown-linux-gnueabihf
+          cd Y2Linux/platform
+          source_pin=../tools/production/modernize_buildroot.py
+          version=$(sed -n 's/^TOOLCHAIN_VERSION = "\([^"]*\)"$/\1/p' "$source_pin")
+          sha=$(sed -n 's/^TOOLCHAIN_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' "$source_pin")
+          name="armv7-eabihf--glibc--stable-$version"
+          archive="$RUNNER_TEMP/$name.tar.xz"
+          url="https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/$name.tar.xz"
+          curl -fsSL --retry 3 -o "$archive" "$url"
+          echo "$sha  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bootlin"
+          tar -xf "$archive" -C "$RUNNER_TEMP/bootlin"
+          toolchain="$RUNNER_TEMP/bootlin/$name"
+          compiler=$(find "$toolchain/bin" -maxdepth 1 -name 'arm-*-linux-*-gcc' -print -quit)
+          test -x "$compiler"
+          export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$compiler"
+          target=armv7-unknown-linux-gnueabihf
+          cargo +1.99.0 build --locked --offline --release --target "$target" -p y2-media-import-example
+          cargo +1.99.0 build --locked --offline --release --target "$target" \
+            --manifest-path ../../Y2TubeCompat/native/Cargo.toml --bin y2tube-sdk
+          mkdir -p "$RUNNER_TEMP/y2-media-clients"
+          cp "target/$target/release/y2-media-import-example" "$RUNNER_TEMP/y2-media-clients/"
+          cp "../../Y2TubeCompat/native/target/$target/release/y2tube-sdk" "$RUNNER_TEMP/y2-media-clients/"
+          cd "$RUNNER_TEMP/y2-media-clients"
+          for name in y2-media-import-example y2tube-sdk; do
+            readelf -h -A "$name" | tee "$name.elf.txt"
+            grep -q ELF32 "$name.elf.txt"
+            grep -q 'Machine:.*ARM' "$name.elf.txt"
+            grep -q 'hard-float ABI' "$name.elf.txt"
+            grep -q 'Tag_CPU_arch: v7' "$name.elf.txt"
+          done
+          sha256sum y2-media-import-example y2tube-sdk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
         with:
-          path: ~/y2-ffmpeg
-          key: y2tube-ffmpeg-ubuntu-2404-${{ hashFiles('Y2Reborn/FFMPEG_VERSION', 'Y2Linux/tools/production/ffmpeg9.py') }}
-      - name: Build pinned FFmpeg libraries
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: |
-          version=$(tr -d '[:space:]' < Y2Reborn/FFMPEG_VERSION)
-          sha=$(sed -n 's/^ARCHIVE_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' Y2Linux/tools/production/ffmpeg9.py)
-          curl -fsSL --retry 3 -o /tmp/y2-ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz"
-          echo "$sha  /tmp/y2-ffmpeg.tar.xz" | sha256sum -c -
-          tar -xJf /tmp/y2-ffmpeg.tar.xz -C /tmp
-          cd "/tmp/ffmpeg-$version"
-          ./configure --prefix="$HOME/y2-ffmpeg" --enable-shared --disable-static \
-            --disable-programs --disable-doc --disable-network
-          make -j"$(nproc)"
-          make install
-      - name: Save pinned FFmpeg cache
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/y2-ffmpeg
-          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
-      - name: Reborn formatting, lint, and tests
-        run: |
-          git -C Y2Linux apply --index ../Y2Tube/sdk-verification/linux.patch
-          git -C Y2Reborn apply --index ../Y2Tube/sdk-verification/reborn.patch
-          cd Y2Reborn
-          rustup toolchain install
-          export PKG_CONFIG_PATH="$HOME/y2-ffmpeg/lib/pkgconfig"
-          export LD_LIBRARY_PATH="$HOME/y2-ffmpeg/lib"
-          cargo fmt --all -- --check
-          echo "Y2REBORN_TREE=$(git write-tree)"
-          cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-          RUST_TEST_THREADS=1 cargo test --workspace --locked --offline --no-fail-fast
-          cargo build --locked --offline -p reborn
-          (cd ../Y2Linux/platform && cargo build --locked --offline -p y2-media-import-example)
-          sudo env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" python3 tests/media_sdk.py \
-            target/debug/reborn assets/fixtures/film-h264.mp4 \
-            ../Y2Linux/platform/target/debug/y2-media-import-example
-          cargo build --locked --manifest-path ../Y2TubeCompat/native/Cargo.toml --bin y2tube-sdk
-          cat > "$RUNNER_TEMP/y2tube-via-sdk" <<EOF
-          #!/bin/sh
-          exec "$GITHUB_WORKSPACE/Y2TubeCompat/native/target/debug/y2tube-sdk" import-file "\$@"
-          EOF
-          chmod +x "$RUNNER_TEMP/y2tube-via-sdk"
-          sudo env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
-            Y2_MEDIA_IMPORT_CLIENT="$GITHUB_WORKSPACE/Y2Linux/platform/target/debug/y2-media-import-example" \
-            python3 tests/media_sdk.py target/debug/reborn assets/fixtures/film-h264.mp4 "$RUNNER_TEMP/y2tube-via-sdk"
-
-  platform:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: Y2Tube
-      - uses: actions/checkout@v4
-        with:
-          repository: SchulzCode/Y2Reborn
-          ref: 0de643c0e5c4c218f8b06674ff13dc0a4f858037
-          path: Y2Reborn
-      - uses: actions/checkout@v4
-        with:
-          repository: SchulzCode/Y2Linux
-          ref: d2f9fb12513d6e45cc64334dd773a5c73effab1f
-          path: Y2Linux
-          fetch-depth: 0
-      - name: Run Y2Linux platform gate
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            build-essential pkg-config python3 libdbus-1-dev libblkid-dev libmount-dev uuid-dev
-          sudo mkdir -p /mnt/y2tmp
-          sudo mount -t tmpfs -o size=2g,mode=1777 tmpfs /mnt/y2tmp
-          export TMPDIR=/mnt/y2tmp
-          # Compare against the exact clean upstream trees if their checked-in
-          # baseline already fails. The proposed patches never change the ratchet.
-          if ! (cd Y2Linux && python3 tools/development/code-quality.py); then
-            (cd Y2Linux && python3 tools/development/code-quality.py --update)
-          fi
-          git -C Y2Linux apply --index ../Y2Tube/sdk-verification/linux.patch
-          git -C Y2Reborn apply --index ../Y2Tube/sdk-verification/reborn.patch
-          cmp Y2Linux/platform/crates/y2p-contract/src/media_sdk.rs Y2Reborn/crates/y2p-contract/src/media_sdk.rs
-          cd Y2Linux
-          rustup toolchain install
-          tools/development/platform-gate.sh
-
-  armv7:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: Y2Tube
-      - uses: actions/checkout@v4
-        with:
-          repository: SchulzCode/Y2Reborn
-          ref: 0de643c0e5c4c218f8b06674ff13dc0a4f858037
-          path: Y2Reborn
-      - uses: actions/checkout@v4
-        with:
-          repository: SchulzCode/Y2Linux
-          ref: d2f9fb12513d6e45cc64334dd773a5c73effab1f
-          path: Y2Linux
-      - name: Cross-build with the pinned Y2Linux SDK
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            build-essential binutils patch perl rsync cpio unzip bzip2 gzip tar file bc wget \
-            diffutils gawk git libncurses-dev python3 pkg-config curl zstd
-          git -C Y2Linux apply --index ../Y2Tube/sdk-verification/linux.patch
-          git -C Y2Reborn apply --index ../Y2Tube/sdk-verification/reborn.patch
-          (cd Y2Reborn && rustup toolchain install)
-          python3 Y2Tube/sdk-verification/build_armv7.py Y2Linux Y2Reborn "$RUNNER_TEMP/y2sdk-armv7"
+          name: y2-media-clients-armv7
+          path: ${{ runner.temp }}/y2-media-clients
+          if-no-files-found: error

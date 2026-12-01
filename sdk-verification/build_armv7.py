@@ -56,7 +56,7 @@ def main():
         raise SystemExit('Reborn artifact is not the expected ARM hard-float ELF')
     print(result)
     # Link the standalone Rust example with the same target sysroot and compiler.
-    linker = next((output / 'per-package/reborn/host/bin').glob('arm-*-linux-gnueabihf-gcc'))
+    linker = output / 'per-package/reborn/host/bin/arm-linux-gcc'
     platform = linux / 'platform'
     env['CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER'] = str(linker)
     target = 'armv7-unknown-linux-gnueabihf'
