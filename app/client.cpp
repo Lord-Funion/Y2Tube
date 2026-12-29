@@ -138,6 +138,9 @@ long request(const Settings &settings, const std::string &path, const char *meth
     option(CURLOPT_PROXY, "");
     option(CURLOPT_SSL_VERIFYPEER, 1L);
     option(CURLOPT_SSL_VERIFYHOST, 2L);
+    // The desktop simulator can use a private CA without installing it system-wide.
+    if (const char *ca = std::getenv("SSL_CERT_FILE"); ca && *ca)
+        option(CURLOPT_CAINFO, ca);
     option(CURLOPT_NOSIGNAL, 1L);
     option(CURLOPT_TIMEOUT, timeout);
     option(CURLOPT_CONNECTTIMEOUT, 6L);

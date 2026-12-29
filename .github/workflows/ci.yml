@@ -52,6 +52,8 @@ jobs:
           include-hidden-files: true
       - if: matrix.target == 'host'
         run: python3 tools/build.py sim --shots app/build/shots
+      - if: matrix.target == 'host'
+        run: python3 tests/simulator.py
       - if: always() && matrix.target == 'host'
         uses: actions/upload-artifact@v4
         with:

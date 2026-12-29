@@ -1,0 +1,186 @@
+"""Drive the SDK simulator against the real PHP/Python application over local TLS."""
+import hashlib
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "app/build"
+MANIFEST = json.loads((ROOT / "app/manifest.json").read_text())
+PNG = runpy.run_path(str(ROOT / "Y2Linux/sdk/y2app"))["png"]
+VID = "aaaaaaaaaaa"
+SEARCH = "select; select; play; wait 550; shot 04-search; select; wait 500; shot 05-details"
+PLAY = "wheel 1; select; select; select"
+CALLS = []
+
+
+class TLS(BaseHTTPRequestHandler):
+    """Terminate HTTPS for a disposable loopback-only PHP development server."""
+    fail_transfer = False
+
+    def forward(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.php, timeout=6)
+        headers = {name: self.headers[name] for name in ("Authorization", "Content-Type") if name in self.headers}
+        try:
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            conn.request(self.command, self.path, body, headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            CALLS.append((self.command, self.path.split("?")[0], resp.status))
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.getheader("Content-Type"))
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command == "GET" and self.path.startswith("/y2tube/file?"):
+                if self.fail_transfer:
+                    self.wfile.write(data[:1200])
+                    return
+                for start in range(0, len(data), 8192):
+                    self.wfile.write(data[start:start + 8192])
+                    time.sleep(0.025)
+            else:
+                self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            conn.close()
+
+    do_GET = do_POST = do_DELETE = forward
+
+
+def site(work):
+    base = work / "server"
+    for name in ("public", "originals", "artwork", "state"):
+        (base / name).mkdir(parents=True)
+    for name in ("public/index.php", "service.py", "worker.py"):
+        shutil.copyfile(ROOT / "backend" / name, base / name)
+    cfg = json.loads((ROOT / "backend/config.example.json").read_text())
+    token = secrets.token_urlsafe(32)
+    cfg.update(python=sys.executable, token_hashes=[hashlib.sha256(token.encode()).hexdigest()],
+               require_https=False)
+    (base / "config.json").write_text(json.dumps(cfg))
+    clip = base / "originals" / (VID + ".mp4")
+    entry = dict(source="original", title="Color and motion", channel="Y2Tube tests", height=360, duration=2)
+    (base / "catalog.json").write_text(json.dumps({VID: entry}))
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "2", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", clip], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-frames:v", "1", "-vf", "scale=320:180",
+                    base / "artwork" / (VID + ".jpg")], check=True)
+    key, cert = work / "key.pem", work / "ca.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
+    https = ThreadingHTTPServer(("127.0.0.1", 0), TLS)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    https.socket = ctx.wrap_socket(https.socket, server_side=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        https.php = sock.getsockname()[1]
+    proc = subprocess.Popen(["php", "-S", f"127.0.0.1:{https.php}", "public/index.php"], cwd=base)
+    threading.Thread(target=https.serve_forever, daemon=True).start()
+    pairing = dict(api_url=f"https://127.0.0.1:{https.server_port}/y2tube", token=token, quality=360,
+                   delete_after_playback=True)
+    return https, proc, pairing, clip
+
+
+def test(work, pairing, clip):
+    data = work / "data"
+    data.mkdir()
+    files = work / "files/internal"
+    files.mkdir(parents=True)
+    setup = files / "Y2Tube-settings.json"
+    setup.write_text(json.dumps(pairing))
+    settings = data / "settings.json"
+    videos = data / "videos"
+    saved = videos / (VID + ".mp4")
+    meta = saved.with_suffix(".json")
+    shots = BUILD / "shots"
+    shots.mkdir(exist_ok=True)
+
+    def drive(name, script):
+        print("Testing", name, flush=True)
+        env = dict(os.environ, Y2_PROGRAM_ID=MANIFEST["id"], Y2_PROGRAM_DATA=str(data), HOME=str(data),
+                   Y2_SIM_PERMISSIONS=" ".join(MANIFEST["permissions"]), Y2_SIM_FILES=str(files.parent),
+                   Y2_SIM_SHOTS=str(work), Y2_SIM_SCRIPT=script + "; end", SSL_CERT_FILE=str(work / "ca.pem"),
+                   ASAN_OPTIONS="detect_leaks=0:hard_rss_limit_mb=1024")
+        result = subprocess.run([BUILD / "sim/app"], cwd=work, env=env, timeout=20)
+        for shot in work.glob("*.ppm"):
+            (shots / (shot.stem + ".png")).write_bytes(PNG(shot.read_bytes()))
+        result.check_returncode()
+
+    def colorful(name, x, y, w, h):
+        raw = (work / (name + ".ppm")).read_bytes().split(b"\n", 3)[-1]
+        colors = {raw[i:i + 3] for row in range(y, y + h)
+                  for i in range((row * 480 + x) * 3, (row * 480 + x + w) * 3, 12)}
+        assert len(colors) > 300, (name, len(colors))
+
+    drive("pairing and restart", "wheel 3; select; select; shot paired")
+    assert json.loads(settings.read_text()) == pairing
+    setup.unlink()
+    (videos / "download.part").write_bytes(b"abandoned")
+    unrelated = videos / "family.mp4"
+    unrelated.write_bytes(b"unrelated")
+    drive("direct ID", "wheel 4; select; " + "select; " * 11 + "play; wait 750; shot direct")
+    assert ("GET", "/y2tube/info", 200) in CALLS
+    assert not (videos / "download.part").exists() and unrelated.exists()
+    colorful("direct", 20, 79, 192, 108)
+    drive("cancel during job preparation", SEARCH + "; select; wait 550; shot 06-progress; back; wait 600")
+    assert ("POST", "/y2tube/download", 202) in CALLS and ("DELETE", "/y2tube/file", 200) in CALLS
+    assert not saved.exists() and not list(videos.glob("*.part"))
+    TLS.fail_transfer = True
+    drive("truncated transfer", SEARCH + "; select; wait 3300; shot interrupted")
+    assert ("GET", "/y2tube/file", 200) in CALLS
+    assert not saved.exists() and not list(videos.glob("*.part"))
+    TLS.fail_transfer = False
+    drive("queue and download", SEARCH + "; next; select; back; wheel 2; select; shot 07-queue; select; "
+          "wait 4500; shot 08-downloaded")
+    assert ("GET", "/y2tube/search", 200) in CALLS and ("GET", "/y2tube/status", 200) in CALLS
+    assert saved.read_bytes() == clip.read_bytes() and meta.is_file()
+    assert not list((work / "server/state/media").glob("*.mp4"))
+    requests = len(CALLS)
+    drive("pause, wake and stop", PLAY + "; wait 600; shot 09-video; play; wait 200; shot 10-paused; "
+          "dark; wait 200; light; play; wait 150; back; wait 200")
+    colorful("09-video", 20, 38, 420, 214)
+    assert saved.exists() and meta.exists()
+    drive("disable automatic deletion", "wheel 3; select; wheel 4; select")
+    assert not json.loads(settings.read_text())["delete_after_playback"]
+    drive("retain after EOF", PLAY + "; wait 3100; shot 11-retained")
+    assert saved.is_file()
+    drive("enable automatic deletion", "wheel 3; select; wheel 4; select")
+    assert json.loads(settings.read_text())["delete_after_playback"]
+    metadata = meta.read_bytes()
+    drive("delete after EOF", PLAY + "; wait 3100; shot 12-finished")
+    assert not saved.exists() and not meta.exists()
+    saved.write_bytes(clip.read_bytes())
+    meta.write_bytes(metadata)
+    drive("manual deletion with confirmation", "wheel 1; select; select; wheel 1; select; wheel 1; select")
+    assert not saved.exists() and not meta.exists() and unrelated.exists()
+    assert len(CALLS) == requests
+    print("Simulator and offline playback checks passed")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        https, proc, pairing, clip = site(work)
+        try:
+            test(work, pairing, clip)
+        finally:
+            https.shutdown()
+            https.server_close()
+            proc.terminate()
+            proc.wait(timeout=5)
