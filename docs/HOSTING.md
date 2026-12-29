@@ -54,7 +54,7 @@ For an original source, give `originals/VIDEO_ID.mp4` the exact video ID from th
 
 ## Approved channels
 
-Leave `youtube_channels` empty for manual approval only. If your authorization covers a channel's public uploads, enable `youtube_enabled` and put its stable channel ID and display name in the private config. An optional lower-case alias filters results by that channel when used as the first word of a search. This is a configuration excerpt with an illustrative ID.
+Leave both `youtube_channels` and `channel_managers` empty for manual approval only. If your authorization covers a channel's public uploads, enable `youtube_enabled` and put its stable channel ID and display name in the private config. An optional lower-case alias filters results by that channel when used as the first word of a search. This is a configuration excerpt with an illustrative ID.
 
 ```json
 {
@@ -65,11 +65,19 @@ Leave `youtube_channels` empty for manual approval only. If your authorization c
 
 Run `python service.py sync-channels` in the service environment to rebuild up to 5,000 entries per channel from its Videos tab. Store the generated indexes under private `state/`. The scheduled worker checks one due channel per run, at most once a day per channel, and merges the newest 60 uploads into its index. If the refresh fails, the last successful index stays in place. A refresh reads listing metadata only. A search result never guarantees a compatible file. The worker checks the source ID, public visibility, age, live status, duration and channel ID again before downloading.
 
-Replace configuration and manual catalog files atomically. To revoke an entire channel, remove the ID and its aliases. To exclude a specific upload, keep a manual record with `source` set to `youtube` and `youtube_permission` set to false. Manual entries take precedence even if an ID also appears in a channel listing. A separate manual grant stays valid until removed or denied. The server checks catalog membership on each file request. Copies already on devices remain until deleted.
+Replace configuration and manual catalog files atomically. To remove a shared channel, remove the ID and its aliases. Review any separate personal or manual grants as well. To exclude a specific upload, keep a manual record with `source` set to `youtube` and `youtube_permission` set to false. Manual entries take precedence even if an ID also appears in a channel listing. The server checks catalog membership on each file request. Copies already on devices remain until deleted.
+
+## Personal channel permissions
+
+Deploy the 1.4 versions of `service.py`, `channels.py`, `worker.py` and `public/index.php` together after backing up your private configuration and database. The service creates its two additional tables when it connects. Keep `channel_managers` empty to disable personal additions. With YouTube mode enabled, copy only the desired pairing's existing digest from `token_hashes` into the private `channel_managers` array. Use a separate pairing per person. Anyone using the same token shares its channel list and controls.
+
+Use `GET /permissions` to check `can_add`. The player asks the user to confirm existing channel-wide authorization. The server checks the selected public upload and its channel ID before recording a personal grant, up to 32 per pairing. The database retains up to 128 recent selections per channel for that pairing. A background worker indexes recent uploads first and then attempts the full listing. A failed refresh leaves the selected video and any previous index available. Each lookup uses a separate per-minute allowance equal to `downloads_per_minute`.
+
+Removal in the app clears the personal grant and its recent selections. Dropping the pairing from `channel_managers` disables access through personal grants while retaining their records. Reinstating that digest restores them. Channel metadata indexes can be reused between pairings, but each request and download job checks the owner's catalog.
 
 ## Channel browser
 
-Version 1.3 reads the approved channel list through authenticated `/channels` and `/uploads` requests. Deploy both `service.py` and `public/index.php` with the 1.2 channel indexing module installed. An empty channel, a one-off approval, or an explicit video denial does not create a directory entry. Removing a channel grant removes its row on the next directory request.
+Since version 1.3, the player reads the approved channel list through authenticated `/channels` and `/uploads` requests. An empty channel, a one-off approval, or an explicit video denial does not create a directory entry. Removing the last grant for a channel removes its row on the next directory request.
 
 For a server still on 1.2, the operator can bundle a private `assets/channels.json` file in the installer folder. Match `api_url` to the pairing exactly. Each entry in the `channels` array needs the public channel `id`, exact display `name`, existing server `alias` and a recent positive `count` as a paging hint. Do not include secrets. The client checks the live search results for matching names and only consults this file if the directory route returns 404. New videos come from the existing channel indexes. Adding a new shortcut requires updating the file until the directory endpoint is deployed.
 

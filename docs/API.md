@@ -6,6 +6,10 @@ The base URL is `https://YOUR-HOST/y2tube`. All responses use `Cache-Control: no
 | --- | --- | --- |
 | `GET /version` | None | `200` with `version` and `api` |
 | `GET /health` | None | `200` with runtime versions, queue counts and YouTube mode |
+| `GET /permissions` | None | `200` with `can_add` and `channels` containing `id`, `name` and `removable` |
+| `POST /permissions` | JSON `{"action":"add","id":"VIDEO_ID","channel":"CHANNEL_ID","channel_permission":true}` | `200` with selected video metadata after confirmation and source checks |
+| `POST /permissions` | JSON `{"action":"resolve","id":"VIDEO_ID","channel":"CHANNEL_ID"}` | `200` with video metadata for an already authorized channel |
+| `POST /permissions` | JSON `{"action":"remove","channel":"CHANNEL_ID"}` | `200` with `removed` set to the personal channel ID |
 | `GET /channels` | Optional zero-based `offset` | `200` with `total` and up to 48 approved channel records containing `id`, `name` and `count` |
 | `GET /uploads` | `channel` ID and optional zero-based `offset` | `200` with `channel`, `total` and up to 24 catalog items for the requested channel |
 | `GET /search` | `q`, 1–120 characters and optional zero-based `offset` | `200` with up to 24 `items` and a boolean `more` |
@@ -15,6 +19,8 @@ The base URL is `https://YOUR-HOST/y2tube`. All responses use `Cache-Control: no
 | `GET /status` | `job` | `200` with a job snapshot |
 | `GET /file` | `job` and optional zero-based `part` | `200` with the complete MP4 or one part and `Content-Length` |
 | `DELETE /file` | `job` | `200` with a job snapshot after cancellation or deletion |
+
+Channel IDs start with `UC` followed by 22 ASCII letters, digits, underscores or hyphens. Personal changes are scoped to the authenticated pairing. Only enabled pairings can add a channel or look up an unindexed video. The server returns 403 for disallowed changes, 409 at the personal channel limit, 422 for rejected metadata and 502 when the upstream lookup fails. Permission requests do not enqueue media transfers.
 
 Video and thumbnail requests require exactly 11 ASCII letters, digits, underscores or hyphens. A video has `id`, `title`, `channel`, `duration` in seconds, `thumbnail` as a boolean, and `qualities` as an array of requested pixel-height caps. The initial YouTube caps are 240, 360 and 480. Extracted formats may be lower than the cap.
 

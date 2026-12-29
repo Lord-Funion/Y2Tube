@@ -5,7 +5,8 @@ Y2Tube brings an authorized video catalog and temporary offline playback to the 
 This branch is a standalone, sideloadable app built with the [Y2Linux SDK](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/developer/APP-GUIDE.md) for Beta 9.3.80 or newer. Reborn and Y2Linux stay unchanged.
 
 - **Channels** opens the paired catalog without a keyboard. Turn the wheel and press Select to open a channel, or press Play to see its latest upload.
-- **Search → Search YouTube** uses your own YouTube Data API v3 key for public video discovery and link bookmarks.
+- **Search → Search YouTube** uses your YouTube Data API v3 key. Open a result to save its link or, on an enabled pairing, confirm you have permission to download from that channel. Choose **Download video** to start the transfer.
+- **Settings → Channel permissions** lets you remove channels you added. Saved videos stay on your player.
 - **Search → Search catalog** finds authorized videos on your private server, including indexed channels. Use More results to browse older uploads. Select a result to download, or press Next to queue it.
 - **Saved videos** plays offline MP4s inside Y2Tube. Turn off **Delete after playback** in Settings to keep them.
 

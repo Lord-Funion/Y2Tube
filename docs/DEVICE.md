@@ -43,7 +43,20 @@ The app adapts the [Reborn keyboard](https://github.com/SchulzCode/Y2Reborn/blob
 
 Public queries go directly to Google's [search endpoint](https://developers.google.com/youtube/data/reference/rest/v3/search/list), using video results, relevance ranking, strict SafeSearch and 15 results per page. More results requests another page. Ranking may differ from the signed-in website. Google sees the query, selected page, API key and network address. Thumbnails come from i.ytimg.com without credentials. Up to 40 bookmarked IDs are saved locally. Opening Saved links refreshes their metadata from Google and requires Wi-Fi. Unavailable videos may disappear from that list.
 
-Public results are links. Searching or saving a link never queues a download, changes server permissions or adds a video to the server. See [YouTube terms](https://www.youtube.com/t/terms), [Google privacy policy](https://policies.google.com/privacy) and [API policies](https://developers.google.com/youtube/terms/developer-policies).
+## Add a channel from search
+
+Use version 1.4 or later on the app and server. Your pairing needs [channel management enabled](HOSTING.md#personal-channel-permissions). Confirm only when you already have permission for automated downloading and offline playback across that channel. If permission covers just one video, use **Save link** and request an individual catalog entry instead.
+
+1. Open a result in **Search → Search YouTube** or **Search → Saved links**. Check the channel name at the top.
+2. Scroll down once from **Save link** and select **I have permission to download from this channel**. For an existing channel, choose **Open download**.
+3. The server checks the video and channel. Once the details appear, press Select on **Download video** or Next to queue it. Back leaves without downloading.
+4. Browse **Channels** for more uploads. The selected video is available first. Other eligible videos appear as the server indexes the channel.
+
+Opening a result checks the paired server's channel list. The query and Google key stay out of that request. Saving a link only updates local bookmarks. Choosing the download option sends the video and channel IDs to your server. The confirmation records your statement for this pairing. It does not independently verify your rights.
+
+To undo a personal addition, go to **Settings → Channel permissions**, select a channel marked **Remove**, and confirm. This stops future access through that permission. It keeps saved videos and bookmarks. Rows marked **Server** come from the shared catalog.
+
+See [YouTube terms](https://www.youtube.com/t/terms), [Google privacy policy](https://policies.google.com/privacy) and [API policies](https://developers.google.com/youtube/terms/developer-policies).
 
 ## Private catalog and playback
 
