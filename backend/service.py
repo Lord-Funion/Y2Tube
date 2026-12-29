@@ -220,6 +220,31 @@ def wake_worker():
         pass
 
 
+def browse(cfg, op, args):
+    """Only channel-wide grants get a directory row. One-off grants stay in search."""
+    from channels import CHANNEL, approved
+    directory = dict(approved(cfg))
+    records = catalog(cfg)
+    if op == 'channels':
+        counts = dict.fromkeys(directory, 0)
+        for entry in records.values():
+            cid = entry.get('channel_id')
+            if cid in counts and entry['source'] == 'youtube':
+                counts[cid] += 1
+        items = [dict(id=cid, name=name, count=counts[cid])
+                 for cid, name in directory.items() if counts[cid]]
+        offset = int(validated(args.get('offset', '0'), re.compile(r'[0-9]{1,6}'), 'invalid_offset'))
+        return 200, dict(items=items[offset:offset + 48], total=len(items))
+    cid = validated(args.get('channel'), CHANNEL, 'invalid_channel')
+    if cid not in directory:
+        raise Problem(404, 'channel_not_in_catalog')
+    offset = int(validated(args.get('offset', '0'), re.compile(r'[0-9]{1,6}'), 'invalid_offset'))
+    matches = [(vid, entry) for vid, entry in records.items()
+               if entry.get('channel_id') == cid and entry['source'] == 'youtube']
+    return 200, dict(channel=cid, total=len(matches),
+                     items=[details(vid, entry) for vid, entry in matches[offset:offset + 24]])
+
+
 def request(db, cfg, owner, op, args):
     if owner not in cfg['token_hashes']:
         raise Problem(401, 'unauthorized')
@@ -232,6 +257,8 @@ def request(db, cfg, owner, op, args):
         return health(db, cfg)
     if op in ('status', 'file', 'cancel'):
         return job_request(db, cfg, owner, op, args)
+    if op in ('channels', 'uploads'):
+        return browse(cfg, op, args)
     if op == 'search':
         query = args.get('q')
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 120:

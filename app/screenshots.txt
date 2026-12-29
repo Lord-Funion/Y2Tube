@@ -1,11 +1,11 @@
 wait 250
 shot 01-home
-wheel 3
+wheel 5
 select
 wait 150
 shot 02-settings
 back
-wheel -2
+wheel -3
 select
 wait 150
 shot 03-saved

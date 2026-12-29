@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "browse.hpp"
 #include "player.hpp"
 #include "reborn.hpp"
 
@@ -6,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 
@@ -30,6 +32,9 @@ class App {
     Settings settings;
     std::string key;
     Shelf shelf;
+    Artwork artwork;
+    std::string last_channel;
+    std::map<std::string, int> positions;
     std::vector<Task> queue;
     bool ending = false, cancelled = false;
     std::string status_label;
@@ -50,11 +55,12 @@ public:
             selected = home(selected);
             try {
                 switch (selected) {
-                case 0: find_videos(); break;
-                case 1: library(); break;
-                case 2: downloads(); break;
-                case 3: preferences(); break;
+                case 0: channels(); break;
+                case 1: find_videos(); break;
+                case 2: library(); break;
+                case 3: downloads(); break;
                 case 4: search(true); break;
+                case 5: preferences(); break;
                 default: return;
                 }
             } catch (const Json::exception &) {
@@ -68,7 +74,7 @@ public:
 
 private:
     int menu(const char *title, const std::vector<y2_item> &items, int start = 0,
-             const std::string &note = "") {
+             const std::string &note = "", bool main_menu = false) {
         const int count = static_cast<int>(items.size());
         if (!count) return -1;
         int selected = std::clamp(start, 0, count - 1), first = 0;
@@ -92,8 +98,10 @@ private:
                         line(x, y + (step - y2_line_height(Y2_SMALL)) / 2, detail, dim, Y2_SMALL);
                         limit = x - 12;
                     }
-                    line(24, y + (step - y2_line_height(Y2_NORMAL)) / 2,
-                         clip(item.label, limit - 24, Y2_NORMAL), ink);
+                    if (main_menu) browse::icon(p, i, 36, y + 26, i == selected ? accent : dim);
+                    const int left = main_menu ? 62 : 24;
+                    line(left, y + (step - y2_line_height(Y2_NORMAL)) / 2,
+                         clip(item.label, limit - left, Y2_NORMAL), ink);
                 }
                 if (count > shown) {
                     int h = std::max(12, step * shown * shown / count);
@@ -149,10 +157,10 @@ private:
         const std::string budget = size_label(bytes) + " / 512 MiB";
         const auto count = std::to_string(saved.size()), waiting = std::to_string(queue.size());
         return menu("Y2Tube", {
-            {"Search", "YouTube / Catalog"}, {"Saved videos", count.c_str()},
-            {"Download queue", waiting.c_str()}, {"Settings", valid_token(settings.token) ? "" : "Pair device"},
-            {"Open catalog ID or link", nullptr}
-        }, selected, budget);
+            {"Channels", nullptr}, {"Search", "YouTube / Catalog"}, {"Saved videos", count.c_str()},
+            {"Download queue", waiting.c_str()}, {"Open catalog link", "ID or URL"},
+            {"Settings", valid_token(settings.token) ? "" : "Pair device"}
+        }, selected, budget, true);
     }
 
     void paint_status() {
@@ -297,6 +305,115 @@ private:
         return false;
     }
 
+    void channels() {
+        if (!valid_token(settings.token)) {
+            message("Pair Y2Tube", "Import Y2Tube-settings.json in Settings to browse your channels.");
+            return;
+        }
+        status_label.clear();
+        auto creators = Client(settings).channels([&](uint64_t, uint64_t) {
+            return status("Loading channels", -1, 0);
+        });
+        if (ending || cancelled) return;
+        if (creators.empty()) {
+            message("Channels", "No channels have videos in your catalog yet. Search still finds individual videos.");
+            return;
+        }
+        int cursor = 0, first = 0, count = static_cast<int>(creators.size());
+        for (int i = 0; i < count; ++i) if (creators[i].id == last_channel) cursor = i;
+        for (bool draw = true; !ending;) {
+            if (draw && y2_lit(p)) {
+                first = std::clamp(first, std::max(0, cursor - 2), cursor);
+                browse::directory(p, creators, first, cursor);
+            }
+            const auto e = y2_wait(p, -1);
+            draw = e.kind == Y2_REDRAW;
+            if (e.kind == Y2_END) ending = true;
+            if (e.kind == Y2_RELEASED && e.button == Y2_BACK) return;
+            if (e.kind != Y2_PRESSED) continue;
+            if (e.button == Y2_WHEEL_ON || e.button == Y2_WHEEL_BACK) {
+                cursor = std::clamp(cursor + (e.button == Y2_WHEEL_ON ? 1 : -1), 0, count - 1);
+                draw = true;
+            }
+            last_channel = creators[cursor].id;
+            if (e.button == Y2_SELECT || e.button == Y2_PLAY) {
+                try { uploads(creators[cursor], e.button == Y2_PLAY); }
+                catch (const std::exception &error) {
+                    if (!ending && !cancelled) message("Channels", error.what());
+                }
+                artwork.show({});
+                cancelled = false;
+                draw = true;
+            }
+        }
+    }
+
+    void uploads(Channel &creator, bool latest) {
+        int &position = positions[creator.id];
+        int cursor = latest ? 0 : std::clamp(position, 0, creator.count - 1), first = cursor;
+        Uploads page{-1, 0, {}};
+        std::vector<std::string> saved;
+        auto update_saved = [&] {
+            saved.clear();
+            for (const auto &item : shelf.items()) saved.push_back(item.video.id);
+        };
+        update_saved();
+        bool draw = true, refresh = true;
+        while (!ending) {
+            if (page.offset != cursor / 24 * 24) {
+                status_label.clear();
+                page = Client(settings).uploads(creator, cursor / 24 * 24, [&](uint64_t, uint64_t) {
+                    return status("Loading uploads", -1, 0);
+                });
+                if (cancelled || ending) return;
+                creator.count = page.total;
+                if (!page.total) { message("Channels", "No videos are available right now."); return; }
+                cursor = std::min(cursor, page.total - 1);
+                if (page.items.empty()) continue; // The last page shrank since the previous visit.
+                refresh = true;
+            }
+            if (!latest) position = cursor;
+            if (refresh) {
+                const int last = page.offset + static_cast<int>(page.items.size()) - 1;
+                first = std::clamp(first, std::max(page.offset, cursor - 3),
+                                   std::min(cursor, std::max(page.offset, last - 3)));
+                std::vector<std::string> ids{page.items[cursor - page.offset].id};
+                for (int i = first; !latest && i <= std::min(first + 3, last); ++i)
+                    if (i != cursor) ids.push_back(page.items[i - page.offset].id);
+                artwork.show(std::move(ids));
+                refresh = false;
+                draw = true;
+            }
+            if (!latest && draw && y2_lit(p)) browse::videos(p, creator, page, first, cursor, saved, artwork);
+            auto e = latest ? y2_event{Y2_PRESSED, Y2_SELECT} : y2_wait(p, 90);
+            draw = artwork.changed() || e.kind == Y2_REDRAW;
+            if (e.kind == Y2_END) ending = true;
+            if (e.kind == Y2_RELEASED && e.button == Y2_BACK) return;
+            if (e.kind != Y2_PRESSED) continue;
+            if (e.button == Y2_SELECT) {
+                const auto &video = page.items.at(cursor - page.offset);
+                artwork.show({video.id});
+                try { details(video, true); }
+                catch (const std::exception &error) {
+                    if (!ending && !cancelled) message("Video", error.what());
+                }
+                cancelled = false;
+                if (latest || ending) return;
+                update_saved();
+                refresh = true;
+                continue;
+            }
+            int delta = 0;
+            if (e.button == Y2_WHEEL_ON) delta = 1;
+            if (e.button == Y2_WHEEL_BACK) delta = -1;
+            if (e.button == Y2_NEXT && page.total > 24) delta = 24;
+            if (e.button == Y2_PREVIOUS && page.total > 24) delta = -24;
+            if (e.button == Y2_PLAY) delta = -cursor;
+            int target = std::clamp(cursor + delta, 0, page.total - 1);
+            if (target != cursor) { cursor = target; refresh = true; }
+        }
+    }
+
     void search(bool exact) {
         if (!valid_token(settings.token)) {
             message("Pair Y2Tube", "Import Y2Tube-settings.json from Internal Storage or SD in Settings.");
@@ -338,9 +455,9 @@ private:
         }
     }
 
-    void details(const Video &v) {
+    void details(const Video &v, bool channel_view = false) {
         Picture thumb;
-        if (v.thumbnail) {
+        if (v.thumbnail && !channel_view) {
             const Progress progress = [&](uint64_t, uint64_t) { return status("Loading video details", -1, 0); };
             try { thumb = preview(Client(settings).thumbnail(v.id, progress)); }
             catch (const std::exception &) { /* A missing thumbnail must not block downloads. */ }
@@ -353,7 +470,15 @@ private:
             snprintf(duration, sizeof(duration), "%d:%02d:%02d  /  %dp max", v.duration / 3600,
                      v.duration / 60 % 60, v.duration % 60, height);
         else snprintf(duration, sizeof(duration), "%d:%02d  /  %dp max", v.duration / 60, v.duration % 60, height);
+        bool waiting = channel_view;
         for (bool draw = true;;) {
+            if (waiting) {
+                if (auto image = artwork.get(v.id)) {
+                    thumb = *image;
+                    waiting = false;
+                    draw = true;
+                }
+            }
             if (draw && y2_lit(p)) {
                 header();
                 const int left = thumb.pixels.empty() ? 22 : 225;
@@ -371,7 +496,7 @@ private:
                 if (!saved) line(24, 306, "Select downloads now     Next adds to queue", dim, Y2_SMALL);
                 y2_present(p);
             }
-            const auto e = y2_wait(p, -1);
+            const auto e = y2_wait(p, waiting ? 90 : -1);
             draw = e.kind == Y2_REDRAW;
             if (e.kind == Y2_END) { ending = true; return; }
             if (e.kind == Y2_RELEASED && e.button == Y2_BACK) return;
@@ -497,7 +622,11 @@ private:
             } else if (selected == 6) revised.light = !settings.light;
             else revised.cleanup = !settings.cleanup;
             save_settings(p, revised);
-            if (settings.api != revised.api || settings.token != revised.token) queue.clear();
+            if (settings.api != revised.api || settings.token != revised.token) {
+                queue.clear();
+                positions.clear();
+                last_channel.clear();
+            }
             settings = std::move(revised);
             reborn::theme(settings.light);
             if (selected < 2) message("Y2Tube paired", "Pairing saved locally. You can remove the setup file from storage.");

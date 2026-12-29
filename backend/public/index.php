@@ -62,6 +62,8 @@ try {
         '/y2tube' => ['GET' => 'info'],
         '/y2tube/info' => ['GET' => 'info'],
         '/y2tube/search' => ['GET' => 'search'],
+        '/y2tube/channels' => ['GET' => 'channels'],
+        '/y2tube/uploads' => ['GET' => 'uploads'],
         '/y2tube/download' => ['POST' => 'download'],
         '/y2tube/status' => ['GET' => 'status'],
         '/y2tube/file' => ['GET' => 'file', 'DELETE' => 'cancel'],
@@ -82,7 +84,7 @@ try {
         problem(403, 'https_required');
     }
     if ($operation === 'version') {
-        respond(200, ['version' => '1.2.0', 'api' => 1]);
+        respond(200, ['version' => '1.3.0', 'api' => 1]);
     }
     $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
     if (!preg_match('/\ABearer ([A-Za-z0-9_-]{43,128})\z/D', $header, $match)) {

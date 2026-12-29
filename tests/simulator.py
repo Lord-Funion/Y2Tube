@@ -24,11 +24,12 @@ PNG = runpy.run_path(str(ROOT / "Y2Linux/sdk/y2app"))["png"]
 VID = "aaaaaaaaaaa"
 DONE = "back; back; previous; select; "
 TYPE_A = "play; select; " + DONE
-SEARCH = "select; wheel 1; select; " + TYPE_A + "wait 550; shot 04-search; select; wait 500; shot 05-details"
-PLAY = "wheel 1; select; select; select"
+SEARCH = "wheel 1; select; wheel 1; select; " + TYPE_A + "wait 550; shot 04-search; select; wait 500; shot 05-details"
+PLAY = "wheel 2; select; select; select"
 CALLS = []
 SEARCH_CALLS = []
 PARTS = []
+BROWSE = []
 FAKE_KEY = secrets.token_urlsafe(30)
 
 
@@ -67,6 +68,9 @@ class TLS(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         assert "X-Goog-Api-Key" not in self.headers
+        if request.path in ("/y2tube/channels", "/y2tube/uploads"):
+            assert "Authorization" in self.headers
+            BROWSE.append((request.path, parse_qs(request.query)))
         conn = http.client.HTTPConnection("127.0.0.1", self.server.php, timeout=6)
         headers = {name: self.headers[name] for name in ("Authorization", "Content-Type") if name in self.headers}
         try:
@@ -174,7 +178,7 @@ def test(work, pairing, clip):
                   for i in range((row * 480 + x) * 3, (row * 480 + x + w) * 3, 12)}
         assert len(colors) > 300, (name, len(colors))
 
-    drive("pairing and restart", "wheel 3; select; select; shot paired")
+    drive("pairing and restart", "wheel 5; select; select; shot paired")
     assert json.loads(settings.read_text()) == pairing
     setup.unlink()
     (videos / "download.part").write_bytes(b"abandoned")
@@ -202,49 +206,80 @@ def test(work, pairing, clip):
           "dark; wait 200; light; play; wait 150; back; wait 200")
     colorful("09-video", 20, 38, 420, 214)
     assert saved.exists() and meta.exists()
-    drive("disable automatic deletion", "wheel 3; select; wheel 4; select")
+    drive("disable automatic deletion", "wheel 5; select; wheel 4; select")
     assert not json.loads(settings.read_text())["delete_after_playback"]
     drive("retain after EOF", PLAY + "; wait 3100; shot 11-retained")
     assert saved.is_file()
-    drive("enable automatic deletion", "wheel 3; select; wheel 4; select")
+    drive("enable automatic deletion", "wheel 5; select; wheel 4; select")
     assert json.loads(settings.read_text())["delete_after_playback"]
     metadata = meta.read_bytes()
     drive("delete after EOF", PLAY + "; wait 3100; shot 12-finished")
     assert not saved.exists() and not meta.exists()
     saved.write_bytes(clip.read_bytes())
     meta.write_bytes(metadata)
-    drive("manual deletion with confirmation", "wheel 1; select; select; wheel 1; select; wheel 1; select")
+    drive("manual deletion with confirmation", "wheel 2; select; select; wheel 1; select; wheel 1; select")
     assert not saved.exists() and not meta.exists() and unrelated.exists()
     assert len(CALLS) == requests
     print("Simulator and offline playback checks passed")
     keyfile = files / "Y2Tube-search-key.txt"
     keyfile.write_text("\ufeff" + FAKE_KEY + "\r\n")
-    drive("separate YouTube key import", "select; select; select; shot 13-key")
+    drive("separate YouTube key import", "wheel 1; select; select; select; shot 13-key")
     assert (data / "youtube.key").read_text() == FAKE_KEY
     keyfile.unlink()
     drive("YouTube search, artwork, link saving and pagination",
-          "select; select; " + TYPE_A + "wait 600; shot 14-search; select; wait 500; shot 15-link; "
+          "wheel 1; select; select; " + TYPE_A + "wait 600; shot 14-search; select; wait 500; shot 15-link; "
           "select; select; wheel 1; select; wait 500")
     assert json.loads((data / "links.json").read_text()) == ["Example0001"]
     assert SEARCH_CALLS[-1][1]["pageToken"] == ["abc+/="]
     colorful("15-link", 20, 76, 192, 108)
-    drive("load and remove bookmark", "select; wheel 2; select; wait 500; shot 16-links; "
+    drive("load and remove bookmark", "wheel 1; select; wheel 2; select; wait 500; shot 16-links; "
           "select; wait 500; select; select")
     assert json.loads((data / "links.json").read_text()) == []
-    drive("forget YouTube key", "wheel 3; select; wheel 5; select; wheel 1; select; wheel 1; select")
+    drive("forget YouTube key", "wheel 5; select; wheel 5; select; wheel 1; select; wheel 1; select")
     assert not (data / "youtube.key").read_bytes()
     assert json.loads(settings.read_text()) == pairing and len(CALLS) == requests
     print("YouTube search contract tests passed using fixture responses")
-    drive("light theme", "wheel 3; select; wheel 6; select; shot 18-light; back; wheel 1; select; shot 19-light-keys")
+    drive("no channel grants", "select; wait 650; shot 22-empty")
+    assert BROWSE == [("/y2tube/channels", {"offset": ["0"]})]
+    config = work / "server/config.json"
+    original = config.read_text()
+    creators = {"UC" + "A"*21 + c: name for c, name in zip("DBC", [
+        "MountainFilms", "AfterHours", "City Engineering Lab"])}
+    for index, cid in enumerate(creators):
+        titles = ["Building a lookout on the highest peak",
+                  "A trip across the longest railway in the valley",
+                  "Four seasons in the mountains", "The hidden lake"]
+        items = {f"v{index}{i:09d}": [titles[i % 4], 509 + 1367 * (i % 8)]
+                 for i in range([1284, 34, 91][index])}
+        (work / "server/state" / f"uploads-{cid}.json").write_text(json.dumps(items))
+    config.write_text(json.dumps(dict(json.loads(original), youtube_enabled=True, youtube_channels=creators)))
+    drive("browse and browse back", "select; wait 650; shot 23-channels; wheel 1; select; wait 1150; "
+          "shot 24-uploads; next; wait 750; wheel 1; select; wait 500; shot 25-details; "
+          "next; select; back; shot 26-return; select; wait 650; shot 27-resumed; "
+          "previous; wait 650; back; back; wheel 3; select; shot 28-queued")
+    step = list(creators)[1]
+    assert [item[1] for item in BROWSE if item[0] == "/y2tube/uploads"] == [
+        {"channel": [step], "offset": [str(i)]} for i in (0, 24, 24, 0)]
+    assert any(path == "/vi/v1000000025/mqdefault.jpg" for path, _ in SEARCH_CALLS)
+    assert (work / "26-return.ppm").read_bytes() != (work / "23-channels.ppm").read_bytes()
+    drive("wheel crosses page boundary, latest shortcut", "select; wait 650; select; wait 650; "
+          "wheel 24; wait 650; wheel -1; wait 650; back; wheel 2; play; wait 1000; shot 29-latest; back")
+    assert BROWSE[-1][1] == {"channel": [list(creators)[2]], "offset": ["0"]}
+    assert [item[1]["offset"] for item in BROWSE[-4:]] == [["0"], ["24"], ["0"], ["0"]]
+    assert not any(path == "/y2tube/download" for _, path, _ in CALLS[requests:])
+    drive("light theme", "wheel 5; select; wheel 6; select; shot 18-light; back; wheel -1; select; shot 19-light-keys")
     assert json.loads(settings.read_text())["light_theme"]
-    drive("restore theme", "wheel 3; select; wheel 6; select")
+    drive("light channel view", "shot 30-home-light; select; wait 650; wheel 2; shot 31-light; "
+          "select; wait 1100; shot 32-uploads-light")
+    config.write_text(original)
+    drive("restore theme", "wheel 5; select; wheel 6; select")
     assert json.loads(settings.read_text()) == pairing
     catalog = work / "server/catalog.json"
     rows = json.loads(catalog.read_text())
     for i in range(26):
         rows[f'page{i:07d}'] = dict(rows[VID], title=f"Page item {i}")
     catalog.write_text(json.dumps(rows))
-    drive("catalog pages", "select; wheel 1; select; " + TYPE_A +
+    drive("catalog pages", "wheel 1; select; wheel 1; select; " + TYPE_A +
           "wait 650; wheel 24; select; wait 650; shot 20-page; wheel 3; select; wait 650")
     assert CALLS[-3:] == [("GET", "/y2tube/search", 200)] * 3
     rows[VID]["duration"] = 21600

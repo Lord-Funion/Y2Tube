@@ -146,7 +146,7 @@ long https(const std::string &url, const std::string &auth, const char *method,
     option(CURLOPT_LOW_SPEED_TIME, transfer.file ? 35L : 12L);
     option(CURLOPT_LOW_SPEED_LIMIT, 1L);
     option(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(transfer.limit));
-    option(CURLOPT_USERAGENT, "Y2Tube/1.2");
+    option(CURLOPT_USERAGENT, "Y2Tube/1.3");
     option(CURLOPT_HTTPHEADER, headers.get());
     option(CURLOPT_CUSTOMREQUEST, method);
     option(CURLOPT_WRITEFUNCTION, receive);
@@ -534,6 +534,45 @@ Json Client::json(const std::string &path, const char *method, const std::string
     auto code = request(settings, path, method, body, answer);
     if (code < 200 || code > 299) throw std::runtime_error(http_error(code));
     return Json::parse(answer.body);
+}
+
+static bool channel_id(const std::string &id) {
+    return id.size() == 24 && id.compare(0, 2, "UC") == 0 && std::all_of(id.begin(), id.end(), ascii_id);
+}
+
+std::vector<Channel> Client::channels(const Progress &progress) const {
+    std::vector<Channel> result;
+    int total;
+    do {
+        auto page = json("/channels?offset=" + std::to_string(result.size()), "GET", "", progress);
+        const auto &items = page.at("items");
+        total = page.at("total").get<int>();
+        if (!items.is_array() || items.size() > 48 || total < 0 || total > 2048 ||
+            (items.empty() && total > static_cast<int>(result.size())))
+            throw std::runtime_error("Invalid channel directory");
+        for (const auto &item : items) {
+            Channel entry{item.at("id").get<std::string>(), human_text(item, "name", 480),
+                          item.at("count").get<int>()};
+            if (!channel_id(entry.id) || entry.count < 1 || entry.count > 10000)
+                throw std::runtime_error("Invalid channel");
+            result.push_back(std::move(entry));
+        }
+    } while (static_cast<int>(result.size()) < total);
+    return result;
+}
+
+Uploads Client::uploads(const Channel &channel, int offset, const Progress &progress) const {
+    if (!channel_id(channel.id) || offset < 0 || offset > 10000)
+        throw std::runtime_error("Invalid channel page");
+    const auto data = json("/uploads?channel=" + channel.id + "&offset=" + std::to_string(offset),
+                           "GET", "", progress);
+    const auto &items = data.at("items");
+    Uploads page{offset, data.at("total").get<int>(), {}};
+    if (data.at("channel") != channel.id || page.total < 0 || page.total > 10000 ||
+        !items.is_array() || static_cast<int>(items.size()) != std::clamp(page.total - offset, 0, 24))
+        throw std::runtime_error("Invalid uploads page");
+    for (const auto &item : items) page.items.push_back(parse_video(item));
+    return page;
 }
 
 std::vector<Video> Client::search(const std::string &query, int offset, bool &more, const Progress &report) const {

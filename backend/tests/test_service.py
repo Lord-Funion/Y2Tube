@@ -84,6 +84,34 @@ class ServiceTest(unittest.TestCase):
         self.cfg['youtube_channels'] = {}
         self.assert_problem('video_not_in_catalog', self.request, 'download', {'id': 'clip0000001'})
 
+    def test_private_channel_directory_and_upload_pages(self):
+        a, b, empty = ['UC' + c * 22 for c in 'ABC']
+        self.cfg.update(youtube_enabled=True, youtube_channels={a: 'One', b: 'Two', empty: 'Empty'})
+        data = {f'clip{i:07d}': ['Episode ' + str(i), 100] for i in range(30)}
+        data[self.ids[0]] = ['Manual original', 1]
+        data['excluded001'] = ['Explicit denial', 10]
+        data['toolong0001'] = ['Over duration limit', 21601]
+        manual = self.root / 'catalog.json'
+        manual.write_text(json.dumps({**json.loads(manual.read_text()),
+                                      'excluded001': dict(source='youtube', youtube_permission=False)}))
+        channels.index_path(a).write_text(json.dumps(data))
+        channels.index_path(b).write_text(json.dumps({'test0000099': ['Another channel', 15]}))
+        self.assert_problem('unauthorized', self.request, 'channels', {}, 'bad')
+        self.assert_problem('unauthorized', self.request, 'uploads', {'channel': a}, 'bad')
+        self.assertEqual(self.request('channels')[1], dict(total=2, items=[
+            dict(id=a, name='One', count=30), dict(id=b, name='Two', count=1)]))
+        self.assertEqual(self.request('channels', {'offset': '1'})[1]['items'][0]['id'], b)
+        first = self.request('uploads', {'channel': a})[1]
+        last = self.request('uploads', {'channel': a, 'offset': '24'})[1]
+        self.assertEqual((first['channel'], first['total'], len(first['items'])), (a, 30, 24))
+        self.assertEqual([v['id'] for v in last['items']], list(data)[24:30])
+        self.assert_problem('invalid_offset', self.request, 'uploads', {'channel': a, 'offset': '-1'})
+        self.assert_problem('invalid_channel', self.request, 'uploads', {'channel': '../catalog'})
+        self.cfg['youtube_channels'].pop(a)
+        self.assert_problem('channel_not_in_catalog', self.request, 'uploads', {'channel': a})
+        self.cfg['youtube_enabled'] = False
+        self.assertEqual(self.request('channels')[1]['items'], [])
+
     def test_channel_listing_and_source_constraints(self):
         cid = 'UC' + 'A' * 22
         source = dict(id='video000001', title='Live test', duration=21600, availability='public',

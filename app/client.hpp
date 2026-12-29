@@ -45,6 +45,16 @@ struct Page {
     std::string next, previous;
 };
 
+struct Channel {
+    std::string id, name;
+    int count;
+};
+
+struct Uploads {
+    int offset, total;
+    std::vector<Video> items;
+};
+
 bool valid_server(const std::string &);
 bool valid_token(const std::string &);
 std::string video_id(const std::string &);
@@ -82,6 +92,8 @@ class Client {
     const Settings &settings;
 public:
     explicit Client(const Settings &config) : settings(config) {}
+    std::vector<Channel> channels(const Progress &) const;
+    Uploads uploads(const Channel &, int offset, const Progress &) const;
     std::vector<Video> search(const std::string &query, int offset, bool &more, const Progress &) const;
     Video info(const std::string &id, const Progress &) const;
     std::string thumbnail(const std::string &id, const Progress &) const;
