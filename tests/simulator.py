@@ -15,15 +15,18 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "app/build"
 MANIFEST = json.loads((ROOT / "app/manifest.json").read_text())
 PNG = runpy.run_path(str(ROOT / "Y2Linux/sdk/y2app"))["png"]
 VID = "aaaaaaaaaaa"
-SEARCH = "select; select; play; wait 550; shot 04-search; select; wait 500; shot 05-details"
+SEARCH = "select; wheel 1; select; select; play; wait 550; shot 04-search; select; wait 500; shot 05-details"
 PLAY = "wheel 1; select; select; select"
 CALLS = []
+SEARCH_CALLS = []
+FAKE_KEY = secrets.token_urlsafe(30)
 
 
 class TLS(BaseHTTPRequestHandler):
@@ -31,6 +34,36 @@ class TLS(BaseHTTPRequestHandler):
     fail_transfer = False
 
     def forward(self):
+        request = urlsplit(self.path)
+        if request.path.startswith(("/youtube/v3/", "/vi/")):
+            assert "Authorization" not in self.headers and FAKE_KEY not in self.path
+            args = parse_qs(request.query)
+            SEARCH_CALLS.append((request.path, args))
+            if request.path.startswith("/vi/"):
+                assert "X-Goog-Api-Key" not in self.headers
+                data = self.server.art.read_bytes()
+            else:
+                assert self.headers["X-Goog-Api-Key"] == FAKE_KEY
+                search = request.path == "/youtube/v3/search"
+                video_id = "Example0001"
+                hit = dict(id={"videoId": video_id} if search else video_id,
+                           snippet=dict(title="Mountains &amp; clouds" if search else "Mountains & clouds",
+                                        channelTitle="Test channel", thumbnails={"medium": {
+                                            "url": "https://i.ytimg.com/vi/Example0001/mqdefault.jpg"}}))
+                payload = {"items": [hit]}
+                if search:
+                    assert args["q"] == ["a"] and args["safeSearch"] == ["strict"]
+                    assert args["type"] == ["video"] and args["order"] == ["relevance"]
+                    payload["nextPageToken"] = "abc+/="
+                else:
+                    assert args["id"] == [video_id]
+                data = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        assert "X-Goog-Api-Key" not in self.headers
         conn = http.client.HTTPConnection("127.0.0.1", self.server.php, timeout=6)
         headers = {name: self.headers[name] for name in ("Authorization", "Content-Type") if name in self.headers}
         try:
@@ -84,6 +117,7 @@ def site(work):
                     "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     https = ThreadingHTTPServer(("127.0.0.1", 0), TLS)
+    https.art = base / "artwork" / (VID + ".jpg")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert, key)
     https.socket = ctx.wrap_socket(https.socket, server_side=True)
@@ -114,6 +148,7 @@ def test(work, pairing, clip):
     def drive(name, script):
         print("Testing", name, flush=True)
         env = dict(os.environ, Y2_PROGRAM_ID=MANIFEST["id"], Y2_PROGRAM_DATA=str(data), HOME=str(data),
+                   Y2TUBE_TEST_SERVER=pairing["api_url"].removesuffix("/y2tube"),
                    Y2_SIM_PERMISSIONS=" ".join(MANIFEST["permissions"]), Y2_SIM_FILES=str(files.parent),
                    Y2_SIM_SHOTS=str(work), Y2_SIM_SCRIPT=script + "; end", SSL_CERT_FILE=str(work / "ca.pem"),
                    ASAN_OPTIONS="detect_leaks=0:hard_rss_limit_mb=1024")
@@ -171,6 +206,24 @@ def test(work, pairing, clip):
     assert not saved.exists() and not meta.exists() and unrelated.exists()
     assert len(CALLS) == requests
     print("Simulator and offline playback checks passed")
+    keyfile = files / "Y2Tube-search-key.txt"
+    keyfile.write_text("\ufeff" + FAKE_KEY + "\r\n")
+    drive("separate YouTube key import", "select; select; select; shot 13-key")
+    assert (data / "youtube.key").read_text() == FAKE_KEY
+    keyfile.unlink()
+    drive("YouTube search, artwork, link saving and pagination",
+          "select; select; select; play; wait 600; shot 14-search; select; wait 500; shot 15-link; "
+          "select; select; wheel 1; select; wait 500")
+    assert json.loads((data / "links.json").read_text()) == ["Example0001"]
+    assert SEARCH_CALLS[-1][1]["pageToken"] == ["abc+/="]
+    colorful("15-link", 20, 76, 192, 108)
+    drive("load and remove bookmark", "select; wheel 2; select; wait 500; shot 16-links; "
+          "select; wait 500; select; select")
+    assert json.loads((data / "links.json").read_text()) == []
+    drive("forget YouTube key", "wheel 3; select; wheel 5; select; wheel 1; select; wheel 1; select")
+    assert not (data / "youtube.key").read_bytes()
+    assert json.loads(settings.read_text()) == pairing and len(CALLS) == requests
+    print("YouTube search contract tests passed using fixture responses")
 
 
 if __name__ == "__main__":

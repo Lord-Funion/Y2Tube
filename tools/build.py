@@ -65,12 +65,13 @@ def prepare(arm, sdk):
     shutil.copyfile(ROOT / "docs/THIRD-PARTY.txt", APP / "LICENSE-notices.txt")
     # y2app chooses the C++ driver by replacing gcc with g++. Supply the same
     # toolchain for both, adding the decoder archives only at the link step.
+    test_flag = "-DY2TUBE_TEST_SERVER" if not arm and os.getenv("Y2TUBE_SIM_TEST") == "1" else ""
     for name in ("gcc", "g++"):
         wrapper = work / name
         wrapper.write_text(f'''#!/bin/sh
 set -eu
 for arg do
-    if [ "$arg" = "-c" ]; then exec {prefix}{name} "$@"; fi
+    if [ "$arg" = "-c" ]; then exec {prefix}{name} {test_flag} "$@"; fi
 done
 exec {prefix}{name} "$@" -Wl,--start-group "$VIDEO_LIBS"/lib*/lib*.a -Wl,--end-group -lm -latomic
 ''')

@@ -51,6 +51,8 @@ jobs:
           path: .deps/*.tar.xz
           include-hidden-files: true
       - if: matrix.target == 'host'
+        env:
+          Y2TUBE_SIM_TEST: "1"
         run: python3 tools/build.py sim --shots app/build/shots
       - if: matrix.target == 'host'
         run: python3 tests/simulator.py

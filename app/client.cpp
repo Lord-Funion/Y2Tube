@@ -10,6 +10,7 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -109,10 +110,8 @@ int progress(void *opaque, curl_off_t total, curl_off_t done, curl_off_t, curl_o
     return t.cancelled ? 1 : 0;
 }
 
-long request(const Settings &settings, const std::string &path, const char *method,
-             const std::string &body, Transfer &transfer, long timeout = 12L) {
-    if (!valid_server(settings.api) || !valid_token(settings.token))
-        throw std::runtime_error("Pair Y2Tube to your catalog in Settings");
+long https(const std::string &url, const std::string &auth, const char *method,
+           const std::string &body, Transfer &transfer, long timeout) {
     static const Curl curl;
     const auto init = curl.symbol<decltype(&curl_easy_init)>("curl_easy_init");
     const auto cleanup = curl.symbol<decltype(&curl_easy_cleanup)>("curl_easy_cleanup");
@@ -123,12 +122,11 @@ long request(const Settings &settings, const std::string &path, const char *meth
     const auto free_headers = curl.symbol<decltype(&curl_slist_free_all)>("curl_slist_free_all");
     std::unique_ptr<CURL, decltype(cleanup)> handle(init(), cleanup);
     if (!handle) throw std::runtime_error("Could not open an HTTPS request");
-    const auto auth = "Authorization: Bearer " + settings.token;
-    std::unique_ptr<curl_slist, decltype(free_headers)> headers(append(nullptr, auth.c_str()), free_headers);
-    if (!headers || !append(headers.get(), "Content-Type: application/json"))
+    std::unique_ptr<curl_slist, decltype(free_headers)> headers(append(nullptr, "Accept: */*"), free_headers);
+    if (!headers || (!auth.empty() && !append(headers.get(), auth.c_str())) ||
+        (!body.empty() && !append(headers.get(), "Content-Type: application/json")))
         throw std::runtime_error("Could not create request headers");
     CURL *h = handle.get();
-    const auto url = settings.api + path;
     auto option = [&](CURLoption name, auto value) {
         if (set(h, name, value) != CURLE_OK) throw std::runtime_error("HTTPS option unavailable");
     };
@@ -147,7 +145,7 @@ long request(const Settings &settings, const std::string &path, const char *meth
     option(CURLOPT_LOW_SPEED_TIME, 12L);
     option(CURLOPT_LOW_SPEED_LIMIT, 1L);
     option(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(transfer.limit));
-    option(CURLOPT_USERAGENT, "Y2Tube/1.0");
+    option(CURLOPT_USERAGENT, "Y2Tube/1.1");
     option(CURLOPT_HTTPHEADER, headers.get());
     option(CURLOPT_CUSTOMREQUEST, method);
     option(CURLOPT_WRITEFUNCTION, receive);
@@ -163,6 +161,88 @@ long request(const Settings &settings, const std::string &path, const char *meth
     if (run(h) != CURLE_OK || info(h, CURLINFO_RESPONSE_CODE, &code) != CURLE_OK)
         throw std::runtime_error(transfer.cancelled ? "Cancelled" : "Transfer failed. Check Wi-Fi, the server and the device clock");
     return code;
+}
+
+long request(const Settings &settings, const std::string &path, const char *method,
+             const std::string &body, Transfer &transfer, long timeout = 12L) {
+    if (!valid_server(settings.api) || !valid_token(settings.token))
+        throw std::runtime_error("Pair Y2Tube to your catalog in Settings");
+    return https(settings.api + path, "Authorization: Bearer " + settings.token,
+                 method, body, transfer, timeout);
+}
+
+std::string encode(const std::string &value) {
+    std::string result;
+    constexpr auto hex = "0123456789ABCDEF";
+    for (unsigned char c : value) {
+        if (ascii_id(c)) result += c;
+        else { result += '%'; result += hex[c >> 4]; result += hex[c & 15]; }
+    }
+    return result;
+}
+
+bool valid_key(const std::string &key) {
+    return key.size() >= 30 && key.size() <= 128 && std::all_of(key.begin(), key.end(), ascii_id);
+}
+
+// The official search endpoint returns HTML entities in snippet titles.
+std::string display_text(std::string text) {
+    const std::pair<const char *, const char *> entities[] = {
+        {"&quot;", "\""}, {"&#39;", "'"}, {"&apos;", "'"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&amp;", "&"}
+    };
+    for (auto [entity, replacement] : entities) {
+        for (size_t pos = 0; (pos = text.find(entity, pos)) != std::string::npos; ++pos)
+            text.replace(pos, strlen(entity), replacement);
+    }
+    return text;
+}
+
+// Only the disposable host test build uses loopback with a temporary trust root.
+std::string public_origin(bool images) {
+#if defined(Y2TUBE_TEST_SERVER) && !defined(__arm__)
+    const char *url = std::getenv("Y2TUBE_TEST_SERVER");
+    if (url && std::string_view(url).find("https://127.0.0.1:") == 0) return url;
+#endif
+    return images ? "https://i.ytimg.com" : "https://youtube.googleapis.com";
+}
+
+Page public_page(const std::string &key, const std::string &path, bool results,
+                 const Progress &report) {
+    if (!valid_key(key)) throw std::runtime_error("Import a YouTube search key in Settings.");
+    Transfer response{max_json, 0, nullptr, {}, report};
+    auto code = https(public_origin(false) + "/youtube/v3/" + path,
+                      "X-Goog-Api-Key: " + key, "GET", "", response, 12L);
+    if (code == 400 || code == 401 || code == 403) {
+        if (response.body.find("quotaExceeded") != std::string::npos)
+            throw std::runtime_error("YouTube search quota reached. Try again tomorrow.");
+        throw std::runtime_error("YouTube rejected the request. Check the key and enable YouTube Data API v3.");
+    }
+    if (code != 200) throw std::runtime_error("YouTube search is unavailable. Please try again later.");
+    const auto data = Json::parse(response.body);
+    const auto &items = data.at("items");
+    if (!items.is_array() || items.size() > 50) throw std::runtime_error("Invalid YouTube response");
+    Page page;
+    page.next = data.value("nextPageToken", "");
+    page.previous = data.value("prevPageToken", "");
+    if (page.next.size() > 512 || page.previous.size() > 512)
+        throw std::runtime_error("Invalid YouTube result page");
+    for (const auto &item : items) {
+        const auto &snippet = item.at("snippet");
+        const auto &identifier = item.at("id");
+        auto id = (results ? identifier.at("videoId") : identifier).get<std::string>();
+        if (!bare_id(id)) throw std::runtime_error("Invalid YouTube video ID");
+        auto title = human_text(snippet, "title", 1024);
+        auto channel = human_text(snippet, "channelTitle", 640);
+        std::string thumb;
+        if (snippet.contains("thumbnails") && snippet["thumbnails"].contains("medium")) {
+            const auto url = snippet["thumbnails"]["medium"].value("url", "");
+            const auto base = "https://i.ytimg.com/vi/" + id + "/";
+            if (url == base + "mqdefault.jpg" || url == base + "mqdefault_live.jpg")
+                thumb = url.substr(strlen("https://i.ytimg.com"));
+        }
+        page.links.push_back({id, results ? display_text(title) : title, channel, thumb});
+    }
+    return page;
 }
 
 const char *http_error(long status) {
@@ -218,6 +298,89 @@ bool valid_server(const std::string &url) {
 
 bool valid_token(const std::string &value) {
     return value.size() >= 43 && value.size() <= 128 && std::all_of(value.begin(), value.end(), ascii_id);
+}
+
+std::string search_key(y2_program *p) {
+    size_t size = 0;
+    std::unique_ptr<char, decltype(&free)> raw(y2_load(p, "youtube.key", &size), free);
+    if (!raw || size > 128) return {};
+    std::string key(raw.get(), size);
+    return valid_key(key) ? key : "";
+}
+
+void store_key(y2_program *p, const std::string &key) {
+    if ((!key.empty() && !valid_key(key)) || y2_save(p, "youtube.key", key.data(), key.size()))
+        throw std::runtime_error("Could not save the search key.");
+}
+
+std::string import_key(y2_program *p) {
+    int fd = y2_open_file(p, "internal/Y2Tube-search-key.txt");
+    if (fd < 0) throw std::runtime_error("Put Y2Tube-search-key.txt at the top of Internal Storage. The file should contain just your YouTube Data API v3 key.");
+    char buffer[256];
+    size_t used = 0;
+    while (used < sizeof(buffer)) {
+        const auto n = read(fd, buffer + used, sizeof(buffer) - used);
+        if (n < 0) { close(fd); throw std::runtime_error("Could not read the search key."); }
+        if (!n) break;
+        used += static_cast<size_t>(n);
+    }
+    close(fd);
+    std::string key(buffer, used);
+    if (key.compare(0, 3, "\xef\xbb\xbf") == 0) key.erase(0, 3);
+    key.erase(key.find_last_not_of(" \r\n\t") + 1);
+    key.erase(0, key.find_first_not_of(" \r\n\t"));
+    if (used == sizeof(buffer) || !valid_key(key))
+        throw std::runtime_error("Expected a plain text file with a single API key.");
+    store_key(p, key);
+    return key;
+}
+
+std::vector<std::string> load_links(y2_program *p) {
+    size_t size = 0;
+    std::unique_ptr<char, decltype(&free)> raw(y2_load(p, "links.json", &size), free);
+    if (!raw) return {};
+    if (size > 1024) throw std::runtime_error("Could not read saved links.");
+    auto ids = Json::parse(raw.get(), raw.get() + size).get<std::vector<std::string>>();
+    if (ids.size() > 40 || !std::all_of(ids.begin(), ids.end(), bare_id))
+        throw std::runtime_error("Could not read saved links.");
+    return ids;
+}
+
+void save_links(y2_program *p, const std::vector<std::string> &ids) {
+    auto raw = Json(ids).dump();
+    if (ids.size() > 40) throw std::runtime_error("Remove a saved link first. You can keep 40.");
+    if (y2_save(p, "links.json", raw.data(), raw.size()))
+        throw std::runtime_error("Could not save these links.");
+}
+
+Page youtube_search(const std::string &key, const std::string &query,
+                    const std::string &page, const Progress &report) {
+    if (query.empty() || query.size() > 120 || page.size() > 512)
+        throw std::runtime_error("Enter 1 to 120 characters.");
+    auto path = "search?part=snippet&type=video&order=relevance&safeSearch=strict&maxResults=15&q=" +
+                encode(query);
+    if (!page.empty()) path += "&pageToken=" + encode(page);
+    return public_page(key, path, true, report);
+}
+
+Page youtube_links(const std::string &key, const std::vector<std::string> &ids, const Progress &report) {
+    std::string path = "videos?part=snippet&id=";
+    for (const auto &id : ids) {
+        if (!bare_id(id)) throw std::runtime_error("Invalid video link");
+        if (path.back() != '=') path += ',';
+        path += id;
+    }
+    if (ids.empty()) return {};
+    return public_page(key, path, false, report);
+}
+
+std::string youtube_thumbnail(const Link &link, const Progress &report) {
+    const auto base = "/vi/" + link.id + "/";
+    if (!bare_id(link.id) || (link.thumbnail != base + "mqdefault.jpg" &&
+                             link.thumbnail != base + "mqdefault_live.jpg")) return {};
+    Transfer answer{max_picture, 0, nullptr, {}, report};
+    if (https(public_origin(true) + link.thumbnail, "", "GET", "", answer, 6L) != 200) return {};
+    return answer.body;
 }
 
 std::string video_id(const std::string &input) {
@@ -374,14 +537,7 @@ Json Client::json(const std::string &path, const char *method, const std::string
 
 std::vector<Video> Client::search(const std::string &query, const Progress &report) const {
     if (query.empty() || query.size() > 120) throw std::runtime_error("Use a search of 1 to 120 bytes");
-    std::string encoded;
-    for (unsigned char c : query) {
-        constexpr auto hex = "0123456789ABCDEF";
-        encoded += '%';
-        encoded += hex[c >> 4];
-        encoded += hex[c & 15];
-    }
-    auto data = json("/search?q=" + encoded, "GET", "", report).at("items");
+    auto data = json("/search?q=" + encode(query), "GET", "", report).at("items");
     if (!data.is_array() || data.size() > 24) throw std::runtime_error("Invalid catalog response");
     std::vector<Video> videos;
     for (const auto &item : data) videos.push_back(parse_video(item));

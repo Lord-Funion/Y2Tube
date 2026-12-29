@@ -27,6 +27,7 @@ struct Task { Video video; int height; };
 class App {
     y2_program *p;
     Settings settings;
+    std::string key;
     Shelf shelf;
     std::vector<Task> queue;
     bool ending = false, cancelled = false;
@@ -35,7 +36,7 @@ class App {
     Clock::time_point next_paint;
 
 public:
-    App(y2_program *program, const char *home) : p(program), shelf(home) {
+    App(y2_program *program, const char *home) : p(program), key(search_key(p)), shelf(home) {
         try { settings = load_settings(p); }
         catch (const std::exception &) {
             message("Settings", "Saved settings could not be read. Pair Y2Tube again in Settings.");
@@ -48,7 +49,7 @@ public:
             selected = home(selected);
             try {
                 switch (selected) {
-                case 0: search(false); break;
+                case 0: find_videos(); break;
                 case 1: library(); break;
                 case 2: downloads(); break;
                 case 3: preferences(); break;
@@ -115,8 +116,8 @@ private:
         line(445 - y2_text_width(budget.c_str(), Y2_SMALL), 84, budget, dim, Y2_SMALL);
         const std::string found = std::to_string(saved.size()) + " saved";
         const std::string queued = std::to_string(queue.size()) + " queued";
-        const char *labels[] = {"Search catalog", "Saved videos", "Download queue", "Settings", "Open video ID or link"};
-        const char *notes[] = {"", found.c_str(), queued.c_str(), "", ""};
+        const char *labels[] = {"Search", "Saved videos", "Download queue", "Settings", "Open catalog ID or link"};
+        const char *notes[] = {"YouTube / Catalog", found.c_str(), queued.c_str(), "", ""};
         for (int i = 0; i < 5; ++i) {
             const int top = 126 + i * 41;
             if (i == selected) {
@@ -176,6 +177,115 @@ private:
             if (e.kind == Y2_NOTHING) break;
         } while (Clock::now() < until && !ending && !cancelled);
         return !ending && !cancelled;
+    }
+
+    void key_settings() {
+        const auto action = menu("YouTube search key", {
+            {"Import from Internal Storage", nullptr}, {"Forget search key", nullptr}
+        });
+        if (action == 0) {
+            key = import_key(p);
+            message("Key imported", "Delete Y2Tube-search-key.txt from Internal Storage. Search terms and this key go directly to Google.");
+        } else if (action == 1 && confirm("Forget key", "Remove the key from this app?", "Forget")) {
+            store_key(p, "");
+            key.clear();
+        }
+    }
+
+    void find_videos() {
+        const auto action = menu("Search", {
+            {"Search YouTube", nullptr}, {"Search catalog", "Offline downloads"},
+            {"Saved links", "YouTube"}
+        });
+        if (action < 0) return;
+        if (action == 1) { search(false); return; }
+        if (key.empty()) key_settings();
+        if (ending || key.empty()) return;
+        const bool bookmarks = action == 2;
+        char query[121] = "";
+        if (!bookmarks && !enter("Search YouTube", query, sizeof(query))) return;
+        std::string token;
+        const Progress lookup = [&](uint64_t, uint64_t) {
+            return status("Looking up YouTube videos", -1, 0);
+        };
+        auto ids = load_links(p);
+        while (!ending) {
+            status_label.clear();
+            auto page = bookmarks ? youtube_links(key, ids, lookup) : youtube_search(key, query, token, lookup);
+            if (ending || cancelled) return;
+            if (page.links.empty()) {
+                message("YouTube", bookmarks ? "No available saved links. Use Select on a search result to save one."
+                                              : "No results for that search.");
+                return;
+            }
+            std::vector<std::string> channels;
+            for (const auto &hit : page.links) channels.push_back(clip(hit.channel, 148, Y2_SMALL));
+            std::vector<y2_item> rows;
+            for (size_t i = 0; i < page.links.size(); ++i)
+                rows.push_back({page.links[i].title.c_str(), channels[i].c_str()});
+            if (!page.next.empty()) rows.push_back({"More results", nullptr});
+            if (!page.previous.empty()) rows.push_back({"Previous page", nullptr});
+            int selected = 0;
+            while (!ending) {
+                selected = menu(bookmarks ? "YouTube saved links" : "YouTube results", rows, selected);
+                if (selected < 0) return;
+                const auto index = static_cast<size_t>(selected);
+                if (index >= page.links.size()) {
+                    token = index == page.links.size() && !page.next.empty() ? page.next : page.previous;
+                    break;
+                }
+                if (link_details(page.links[index], ids) && bookmarks) break;
+            }
+        }
+    }
+
+    bool link_details(const Link &hit, std::vector<std::string> &ids) {
+        Picture thumb;
+        if (!hit.thumbnail.empty()) {
+            try {
+                thumb = preview(youtube_thumbnail(hit, [&](uint64_t, uint64_t) {
+                    return status("Loading YouTube thumbnail", -1, 0);
+                }));
+            } catch (const std::exception &) { /* Titles and links still work without artwork. */ }
+        }
+        if (ending || cancelled) { cancelled = false; return false; }
+        auto found = std::find(ids.begin(), ids.end(), hit.id);
+        const bool saved = found != ids.end();
+        for (bool draw = true; !ending;) {
+            if (draw && y2_lit(p)) {
+                header();
+                line(328, 21, "YouTube", dim, Y2_SMALL);
+                if (!thumb.pixels.empty()) y2_image(p, 20, 76, thumb.width, thumb.height, thumb.pixels.data());
+                const int left = thumb.pixels.empty() ? 24 : 225;
+                auto text = hit.title;
+                for (int row = 0; row < 3 && !text.empty(); ++row) {
+                    auto fits = y2_text_fit(text.c_str(), 456 - left, Y2_NORMAL);
+                    line(left, 70 + 28 * row, row == 2 ? clip(text, 456 - left, Y2_NORMAL)
+                                                       : text.substr(0, fits), ink);
+                    text.erase(0, fits);
+                    if (!text.empty() && text.front() == ' ') text.erase(0, 1);
+                }
+                line(left, 161, clip(hit.channel, 456 - left, Y2_SMALL), dim, Y2_SMALL);
+                line(23, 203, "youtu.be/" + hit.id, ink);
+                box(20, 247, 440, 43, active);
+                box(20, 247, 3, 43, rose);
+                line(35, 252, saved ? "Remove saved link" : "Save link", ink);
+                line(24, 310, "Downloads are available in your catalog.", dim, Y2_SMALL);
+                y2_present(p);
+            }
+            const auto event = y2_wait(p, -1);
+            draw = event.kind == Y2_REDRAW;
+            if (event.kind == Y2_END) ending = true;
+            if (event.kind == Y2_RELEASED && event.button == Y2_BACK) return false;
+            if (event.kind == Y2_PRESSED && event.button == Y2_SELECT) {
+                if (saved) ids.erase(found);
+                else ids.push_back(hit.id);
+                save_links(p, ids);
+                message("YouTube", saved ? "Link removed." : "Added to Search > Saved links.");
+                return true;
+            }
+        }
+        return false;
     }
 
     void search(bool exact) {
@@ -341,9 +451,11 @@ private:
             selected = menu("Y2Tube settings", {
                 {"Pairing file from Internal Storage", nullptr}, {"Pairing file from SD card", nullptr},
                 {"API server", nullptr}, {"Download resolution", quality.c_str()},
-                {"Delete after playback", settings.cleanup ? "On" : "Off"}
+                {"Delete after playback", settings.cleanup ? "On" : "Off"},
+                {"YouTube search key", key.empty() ? "Set up" : "Imported"}
             }, selected);
             if (selected < 0) return;
+            if (selected == 5) { key_settings(); continue; }
             auto revised = settings;
             if (selected < 2) {
                 revised = read_pairing(p, selected == 0 ? "internal/Y2Tube-settings.json" : "sd/Y2Tube-settings.json", settings);

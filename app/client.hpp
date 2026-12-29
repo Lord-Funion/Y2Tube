@@ -34,6 +34,16 @@ struct Saved {
     int height;
 };
 
+// Public search results never carry a download capability or a catalog credential.
+struct Link {
+    std::string id, title, channel, thumbnail;
+};
+
+struct Page {
+    std::vector<Link> links;
+    std::string next, previous;
+};
+
 bool valid_server(const std::string &);
 bool valid_token(const std::string &);
 std::string video_id(const std::string &);
@@ -56,6 +66,16 @@ public:
 
 using Progress = std::function<bool(uint64_t done, uint64_t total)>;
 using Status = std::function<bool(const char *label, int percent, int wait_ms)>;
+
+std::string search_key(y2_program *);
+std::string import_key(y2_program *);
+void store_key(y2_program *, const std::string &);
+std::vector<std::string> load_links(y2_program *);
+void save_links(y2_program *, const std::vector<std::string> &);
+Page youtube_search(const std::string &key, const std::string &query,
+                    const std::string &page, const Progress &);
+Page youtube_links(const std::string &key, const std::vector<std::string> &ids, const Progress &);
+std::string youtube_thumbnail(const Link &link, const Progress &);
 
 class Client {
     const Settings &settings;

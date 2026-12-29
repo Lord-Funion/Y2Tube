@@ -12,4 +12,6 @@ __pycache__/
 /.deps/
 /Y2Linux/
 Y2Tube-settings.json
+Y2Tube-search-key.txt
+youtube.key
 /app/LICENSE*

@@ -2,10 +2,10 @@
   "schema": 1,
   "id": "y2tube",
   "name": "Y2Tube",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 2,
   "role": "app",
   "exec": "y2tube",
-  "description": "Browse your authorized video catalog and save videos for offline playback.",
+  "description": "Search YouTube, bookmark links and play offline videos from your private catalog.",
   "permissions": ["network", "sound", "files"]
 }
