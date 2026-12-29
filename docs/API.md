@@ -6,6 +6,8 @@ The base URL is `https://YOUR-HOST/y2tube`. All responses use `Cache-Control: no
 | --- | --- | --- |
 | `GET /version` | None | `200` with `version` and `api` |
 | `GET /health` | None | `200` with runtime versions, queue counts and YouTube mode |
+| `GET /channels` | Optional zero-based `offset` | `200` with `total` and up to 48 approved channel records containing `id`, `name` and `count` |
+| `GET /uploads` | `channel` ID and optional zero-based `offset` | `200` with `channel`, `total` and up to 24 catalog items for the requested channel |
 | `GET /search` | `q`, 1–120 characters and optional zero-based `offset` | `200` with up to 24 `items` and a boolean `more` |
 | `GET /info` or `GET /y2tube` at the host root | `id` | `200` with video metadata |
 | `GET /thumbnail` | `id` | `200` with an authorized JPEG |

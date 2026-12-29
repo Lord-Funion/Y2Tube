@@ -10,7 +10,7 @@ The server's status API showed the job's queued, running and ready states. PHP s
 
 ## Standalone app
 
-The [1.2.0 build and simulator run](https://github.com/Lord-Funion/Y2Tube/actions/runs/52586145093) covers the ARMv7 package, PHP lint, nine backend tests and the SDK's headless simulator. The simulator runs with AddressSanitizer and UndefinedBehaviorSanitizer. Reproduce on Ubuntu 24.04 with the [build dependencies](DEVICE.md), PHP CLI, openssl and ffmpeg.
+The [1.3.0 build and simulator run](https://github.com/Lord-Funion/Y2Tube/actions/runs/52590268449) covers the ARMv7 package, PHP lint, ten backend tests and the SDK's headless simulator. The simulator runs with AddressSanitizer and UndefinedBehaviorSanitizer. Reproduce on Ubuntu 24.04 with the [build dependencies](DEVICE.md), PHP CLI, openssl and ffmpeg.
 
 ```sh
 php -l backend/public/index.php
@@ -22,7 +22,9 @@ python3 tests/simulator.py
 
 The backend tests cover catalog admission, malformed inputs, limits under concurrent enqueue, per-token ownership, cancellation, interrupted transfers, cache expiration and format selection. The simulator contacts a disposable copy of the actual PHP and Python backend over loopback HTTPS. It uses a generated 640 × 360 H.264 clip with silent AAC audio. The suite checks pairing, direct ID lookup, catalog search, thumbnail decoding, preparation cancellation, early connection closure, queue transfers, byte equality, offline playback, pause, wake, stop, retention, automatic deletion and manual deletion.
 
-The 1.2.0 suite also exercises the Reborn keyboard, theme persistence, approved channel limits and revocation, and catalog pagination. A generated MP4 with a 65 MiB free-space box and six-hour catalog metadata passes through the HTTPS simulator. The server deliberately cuts off the third part once. The test verifies that the client retries only that part and saves the exact file.
+The channel tests cover private directory access, revoked and empty channels, two themes, page transitions, position retention, queueing and the latest upload shortcut. They compare the 1.2 shortcut view with the 1.3 directory using the same simulated channel data.
+
+The suite also exercises the Reborn keyboard, theme persistence, approved channel limits and revocation, and catalog pagination. A generated MP4 with a 65 MiB free-space box and six-hour catalog metadata passes through the HTTPS simulator. The server deliberately cuts off the third part once. The test verifies that the client retries only that part and saves the exact file.
 
 A separate local backend test used a six-hour synthetic H.264 video with silent AAC and an MP4 free-space box to reach exactly 268,435,456 bytes. FFprobe measured 21,600 seconds before and after processing. The worker output matched the source SHA-256. These tests do not measure sustained playback on the physical device.
 

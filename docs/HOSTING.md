@@ -67,6 +67,12 @@ Run `python service.py sync-channels` in the service environment to rebuild up t
 
 Replace configuration and manual catalog files atomically. To revoke an entire channel, remove the ID and its aliases. To exclude a specific upload, keep a manual record with `source` set to `youtube` and `youtube_permission` set to false. Manual entries take precedence even if an ID also appears in a channel listing. A separate manual grant stays valid until removed or denied. The server checks catalog membership on each file request. Copies already on devices remain until deleted.
 
+## Channel browser
+
+Version 1.3 reads the approved channel list through authenticated `/channels` and `/uploads` requests. Deploy both `service.py` and `public/index.php` with the 1.2 channel indexing module installed. An empty channel, a one-off approval, or an explicit video denial does not create a directory entry. Removing a channel grant removes its row on the next directory request.
+
+For a server still on 1.2, the operator can bundle a private `assets/channels.json` file in the installer folder. Match `api_url` to the pairing exactly. Each entry in the `channels` array needs the public channel `id`, exact display `name`, existing server `alias` and a recent positive `count` as a paging hint. Do not include secrets. The client checks the live search results for matching names and only consults this file if the directory route returns 404. New videos come from the existing channel indexes. Adding a new shortcut requires updating the file until the directory endpoint is deployed.
+
 ## Limits and troubleshooting
 
 Default bounds are 256 MiB per file, six hours per video, four pending jobs across all tokens, two pending per token and one active transfer. Each pending job reserves its maximum size against a 1 GiB transient cache. Tokens are limited to 100 requests and six submissions per fixed minute. Schedule cleanup at least every five minutes. Completed copies expire after an hour. Source preparation has a 15-minute deadline. Queued jobs expire after 30 minutes, and failed or cancelled records are removed after an hour. Monitor hosting account limits and Apache access logs for invalid requests. Provision web-server connection and request timeouts appropriate to the file size and number of issued tokens.
