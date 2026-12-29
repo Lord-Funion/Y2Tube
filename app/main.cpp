@@ -269,40 +269,123 @@ private:
         if (ending || cancelled) { cancelled = false; return false; }
         auto found = std::find(ids.begin(), ids.end(), hit.id);
         const bool saved = found != ids.end();
+        const bool paired = valid_token(settings.token);
+        bool ready = false, known = false, can_add = false;
+        if (paired && !hit.channel_id.empty()) {
+            try {
+                // Load the directory without disclosing which search result was opened.
+                auto grants = Client(settings).permissions([&](uint64_t, uint64_t) {
+                    return status("Checking channel permissions", -1, 0);
+                });
+                ready = true;
+                can_add = grants.can_add;
+                known = std::any_of(grants.channels.begin(), grants.channels.end(),
+                                    [&](const Grant &g) { return g.id == hit.channel_id; });
+            } catch (const std::exception &) { /* Bookmarking still works when the catalog is offline. */ }
+        }
+        if (ending || cancelled) { cancelled = false; return false; }
+        const bool enabled = known || can_add;
+        bool permit = false;
         for (bool draw = true; !ending;) {
             if (draw && y2_lit(p)) {
-                header();
-                line(387, 13, "YouTube", dim, Y2_SMALL);
+                box(0, 0, 480, 360, night);
+                line(20, 12, clip(hit.channel, 440, Y2_NORMAL), ink);
+                line(21, 45, "youtu.be/" + hit.id, dim, Y2_SMALL);
                 if (!thumb.pixels.empty()) y2_image(p, 20, 76, thumb.width, thumb.height, thumb.pixels.data());
-                const int left = thumb.pixels.empty() ? 24 : 225;
+                int x = thumb.pixels.empty() ? 20 : 227;
                 auto text = hit.title;
-                for (int row = 0; row < 3 && !text.empty(); ++row) {
-                    auto fits = y2_text_fit(text.c_str(), 456 - left, Y2_NORMAL);
-                    line(left, 70 + 28 * row, row == 2 ? clip(text, 456 - left, Y2_NORMAL)
-                                                       : text.substr(0, fits), ink);
+                for (int row = 0; row < 4 && !text.empty(); ++row) {
+                    auto fits = y2_text_fit(text.c_str(), 460 - x, Y2_SMALL);
+                    line(x, 81 + row * 24, row == 3 ? clip(text, 460 - x, Y2_SMALL)
+                                                    : text.substr(0, fits), ink, Y2_SMALL);
                     text.erase(0, fits);
                     if (!text.empty() && text.front() == ' ') text.erase(0, 1);
                 }
-                line(left, 161, clip(hit.channel, 456 - left, Y2_SMALL), dim, Y2_SMALL);
-                line(23, 203, "youtu.be/" + hit.id, ink);
-                rounded(p, 20, 247, 440, 43, 13, active);
-                line(35, 252, saved ? "Remove saved link" : "Save link", ink);
-                line(24, 310, "Downloads are available in your catalog.", dim, Y2_SMALL);
+                if (!permit) rounded(p, 12, 200, 456, 49, 13, active);
+                browse::icon(p, 4, 40, 224, permit ? dim : accent);
+                line(67, 224 - y2_line_height(Y2_NORMAL) / 2, saved ? "Remove saved link" : "Save link", ink);
+                if (permit) rounded(p, 12, 254, 456, 69, 13, active);
+                if (enabled) {
+                    browse::icon(p, 3, 40, 288, permit ? accent : dim);
+                    if (known) {
+                        line(67, 262, "Open download", ink);
+                        line(68, 294, "Channel already in your catalog", dim, Y2_SMALL);
+                    } else {
+                        line(67, 265, "I have permission to download", ink, Y2_SMALL);
+                        line(67, 290, "from this channel", ink, Y2_SMALL);
+                    }
+                    line(20, 330, permit && !known ? "Adds this channel for offline playback" :
+                         "Select to open   /   Back to return", dim, Y2_SMALL);
+                } else {
+                    line(21, 271, !paired ? "Pair your catalog in Settings." :
+                         hit.channel_id.empty() ? "Channel ID unavailable." :
+                         !ready ? "Channel permissions unavailable." :
+                         "Channel additions are off for this pairing.", dim, Y2_SMALL);
+                }
                 y2_present(p);
             }
-            const auto event = y2_wait(p, -1);
-            draw = event.kind == Y2_REDRAW;
-            if (event.kind == Y2_END) ending = true;
-            if (event.kind == Y2_RELEASED && event.button == Y2_BACK) return false;
-            if (event.kind == Y2_PRESSED && event.button == Y2_SELECT) {
-                if (saved) ids.erase(found);
-                else ids.push_back(hit.id);
-                save_links(p, ids);
-                message("YouTube", saved ? "Link removed." : "Added to Search > Saved links.");
-                return true;
+            auto e = y2_wait(p, -1);
+            draw = e.kind == Y2_REDRAW;
+            if (e.kind == Y2_END) ending = true;
+            if (e.kind == Y2_RELEASED && e.button == Y2_BACK) return false;
+            if (e.kind != Y2_PRESSED) continue;
+            if (enabled && (e.button == Y2_WHEEL_ON || e.button == Y2_WHEEL_BACK)) {
+                permit = e.button == Y2_WHEEL_ON;
+                draw = true;
             }
+            if (e.button != Y2_SELECT) continue;
+            if (permit) {
+                status_label.clear();
+                auto video = Client(settings).from_search(hit, !known, [&](uint64_t, uint64_t) {
+                    return status(known ? "Opening video" : "Checking video and channel", -1, 0);
+                });
+                if (!cancelled && !ending) {
+                    last_channel = hit.channel_id;
+                    details(video, true, &thumb);
+                }
+                cancelled = false;
+                return false;
+            }
+            if (saved) ids.erase(found);
+            else ids.push_back(hit.id);
+            save_links(p, ids);
+            message("YouTube", saved ? "Link removed." : "Added to Search > Saved links.");
+            return true;
         }
         return false;
+    }
+
+    void manage_permissions() {
+        if (!valid_token(settings.token)) {
+            message("Channel permissions", "Pair Y2Tube in Settings first.");
+            return;
+        }
+        const Progress check = [&](uint64_t, uint64_t) {
+            return status("Loading permissions", -1, 0);
+        };
+        auto grants = Client(settings).permissions(check);
+        std::vector<y2_item> rows;
+        for (const auto &g : grants.channels)
+            rows.push_back({g.name.c_str(), g.removable ? "Remove" : "Server"});
+        if (rows.empty()) {
+            message("Channel permissions", "Open a YouTube search result to add a channel you have permission to download from.");
+            return;
+        }
+        int selected = menu("Channel permissions", rows);
+        if (selected < 0) return;
+        const auto &grant = grants.channels.at(selected);
+        if (!grant.removable) {
+            message("Channel permissions", "This channel is managed on your catalog server.");
+            return;
+        }
+        auto prompt = "Stop new downloads from " + grant.name + "? Saved videos will stay on your player.";
+        if (!confirm("Remove permission", prompt.c_str(), "Remove")) return;
+        Client(settings).revoke(grant, [&](uint64_t, uint64_t) {
+            return status("Removing permission", -1, 0);
+        });
+        positions.erase(grant.id);
+        if (last_channel == grant.id) last_channel.clear();
+        message("Channel permissions", "Permission removed for this pairing.");
     }
 
     void channels() {
@@ -482,8 +565,8 @@ private:
         y2_present(p);
     }
 
-    void details(const Video &v, bool channel_view = false) {
-        Picture thumb;
+    void details(const Video &v, bool channel_view = false, const Picture *existing = nullptr) {
+        Picture thumb = existing ? *existing : Picture{};
         if (v.thumbnail && !channel_view) {
             const Progress progress = [&](uint64_t, uint64_t) { return status("Loading video details", -1, 0); };
             try { thumb = preview(Client(settings).thumbnail(v.id, progress)); }
@@ -497,7 +580,7 @@ private:
             snprintf(duration, sizeof(duration), "%d:%02d:%02d  /  %dp max", v.duration / 3600,
                      v.duration / 60 % 60, v.duration % 60, height);
         else snprintf(duration, sizeof(duration), "%d:%02d  /  %dp max", v.duration / 60, v.duration % 60, height);
-        bool waiting = channel_view;
+        bool waiting = channel_view && !existing;
         for (bool draw = true;;) {
             if (waiting) {
                 if (auto image = artwork.get(v.id)) {
@@ -629,10 +712,12 @@ private:
                 {"API server", nullptr}, {"Download resolution", quality.c_str()},
                 {"Delete after playback", settings.cleanup ? "On" : "Off"},
                 {"YouTube search key", key.empty() ? "Set up" : "Imported"},
-                {"Theme", settings.light ? "Reborn Light" : "Reborn"}
+                {"Theme", settings.light ? "Reborn Light" : "Reborn"},
+                {"Channel permissions", nullptr}
             }, selected);
             if (selected < 0) return;
             if (selected == 5) { key_settings(); continue; }
+            if (selected == 7) { manage_permissions(); continue; }
             auto revised = settings;
             if (selected < 2) {
                 revised = read_pairing(p, selected == 0 ? "internal/Y2Tube-settings.json" : "sd/Y2Tube-settings.json", settings);

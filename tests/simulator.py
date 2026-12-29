@@ -28,6 +28,8 @@ SEARCH = "wheel 1; select; wheel 1; select; " + TYPE_A + "wait 550; shot 04-sear
 PLAY = "wheel 2; select; select; select"
 CALLS = []
 SEARCH_CALLS = []
+TEST_CHANNEL = "UC" + "Z" * 22
+PERMISSION_POSTS = []
 PARTS = []
 BROWSE = []
 FAKE_KEY = secrets.token_urlsafe(30)
@@ -53,7 +55,8 @@ class TLS(BaseHTTPRequestHandler):
                 video_id = "Example0001"
                 hit = dict(id={"videoId": video_id} if search else video_id,
                            snippet=dict(title="Mountains &amp; clouds" if search else "Mountains & clouds",
-                                        channelTitle="Test channel", thumbnails={"medium": {
+                                        channelTitle="Test channel", channelId=TEST_CHANNEL,
+                                        thumbnails={"medium": {
                                             "url": "https://i.ytimg.com/vi/Example0001/mqdefault.jpg"}}))
                 payload = {"items": [hit]}
                 if search:
@@ -79,6 +82,10 @@ class TLS(BaseHTTPRequestHandler):
         headers = {name: self.headers[name] for name in ("Authorization", "Content-Type") if name in self.headers}
         try:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if request.path == "/y2tube/permissions":
+                assert "Authorization" in headers and not request.query and FAKE_KEY.encode() not in body
+                if self.command == "POST":
+                    PERMISSION_POSTS.append(json.loads(body))
             conn.request(self.command, self.path, body, headers)
             resp = conn.getresponse()
             data = resp.read()
@@ -118,6 +125,22 @@ def site(work):
         (base / name).mkdir(parents=True)
     for name in ("public/index.php", "service.py", "worker.py", "channels.py"):
         shutil.copyfile(ROOT / "backend" / name, base / name)
+    # A local metadata provider for the disposable server. Never contact YouTube.
+    (base / "yt_dlp.py").write_text(f"""
+class YoutubeDL:
+    def __init__(self, options): pass
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def extract_info(self, url, download):
+        assert not download
+        video = dict(id="Example0001", duration=95, title="Mountains & clouds",
+                     channel_id="{TEST_CHANNEL}", channel="Test channel", availability="public",
+                     live_status="not_live", age_limit=0)
+        if url == "https://www.youtube.com/channel/{TEST_CHANNEL}/videos":
+            return dict(channel_id="{TEST_CHANNEL}", _type="playlist", entries=[video])
+        assert url == "https://www.youtube.com/watch?v=Example0001"
+        return video
+""")
     cfg = json.loads((ROOT / "backend/config.example.json").read_text())
     token = secrets.token_urlsafe(32)
     cfg.update(python=sys.executable, token_hashes=[hashlib.sha256(token.encode()).hexdigest()],
@@ -227,6 +250,11 @@ def test(work, pairing, clip):
     print("Simulator and offline playback checks passed")
     keyfile = files / "Y2Tube-search-key.txt"
     keyfile.write_text("\ufeff" + FAKE_KEY + "\r\n")
+    config = work / "server/config.json"
+    original = config.read_text()
+    cfg = json.loads(original)
+    cfg.update(youtube_enabled=True, channel_managers=cfg["token_hashes"])
+    config.write_text(json.dumps(cfg))
     drive("separate YouTube key import", "wheel 1; select; select; select; shot 13-key")
     assert (data / "youtube.key").read_text() == FAKE_KEY
     keyfile.unlink()
@@ -239,14 +267,29 @@ def test(work, pairing, clip):
     drive("load and remove bookmark", "wheel 1; select; wheel 2; select; wait 500; shot 16-links; "
           "select; wait 500; select; select")
     assert json.loads((data / "links.json").read_text()) == []
+    assert CALLS[requests:] == [("GET", "/y2tube/permissions", 200)] * 2
+    hit = "wheel 1; select; select; " + TYPE_A + "wait 600; select; wait 850; wheel 1; "
+    drive("confirm a channel and open selected video",
+          hit + "shot 35-confirm; select; wait 1000; shot 36-download; next; select; back; "
+          "wheel 2; select; shot 37-queued")
+    drive("return to known channel", hit + "shot 38-known; select; wait 900; shot 39-reopen")
+    assert (work / "36-download.ppm").read_bytes() == (work / "39-reopen.ppm").read_bytes()
+    assert (work / "35-confirm.ppm").read_bytes() != (work / "38-known.ppm").read_bytes()
+    drive("remove personal channel", "wheel 5; select; wheel 7; select; wait 650; shot 40-permissions; "
+          "select; wheel 1; select; wait 750; shot 41-removed")
+    assert PERMISSION_POSTS == [
+        dict(action="add", id="Example0001", channel=TEST_CHANNEL, channel_permission=True),
+        dict(action="resolve", id="Example0001", channel=TEST_CHANNEL),
+        dict(action="remove", channel=TEST_CHANNEL)]
+    drive("permission required again", hit + "shot 42-recheck")
+    assert (work / "35-confirm.ppm").read_bytes() == (work / "42-recheck.ppm").read_bytes()
+    config.write_text(original)
     drive("forget YouTube key", "wheel 5; select; wheel 5; select; wheel 1; select; wheel 1; select")
     assert not (data / "youtube.key").read_bytes()
-    assert json.loads(settings.read_text()) == pairing and len(CALLS) == requests
+    assert json.loads(settings.read_text()) == pairing
     print("YouTube search contract tests passed using fixture responses")
     drive("no channel grants", "select; wait 650; shot 22-empty")
     assert BROWSE == [("/y2tube/channels", {"offset": ["0"]})]
-    config = work / "server/config.json"
-    original = config.read_text()
     creators = {"UC" + "A"*21 + c: name for c, name in zip("DBC", [
         "MountainFilms", "AfterHours", "City Engineering Lab"])}
     for index, cid in enumerate(creators):

@@ -38,6 +38,17 @@ struct Saved {
 // Public search results never carry a download capability or a catalog credential.
 struct Link {
     std::string id, title, channel, thumbnail;
+    std::string channel_id{};
+};
+
+struct Grant {
+    std::string id, name;
+    bool removable;
+};
+
+struct Permissions {
+    bool can_add = false;
+    std::vector<Grant> channels;
 };
 
 struct Page {
@@ -93,6 +104,9 @@ class Client {
     const Settings &settings;
 public:
     explicit Client(const Settings &config) : settings(config) {}
+    Permissions permissions(const Progress &) const;
+    Video from_search(const Link &, bool confirm_channel, const Progress &) const;
+    void revoke(const Grant &, const Progress &) const;
     std::vector<Channel> channels(const Progress &) const;
     Uploads uploads(const Channel &, int offset, const Progress &) const;
     std::vector<Video> search(const std::string &query, int offset, bool &more, const Progress &) const;

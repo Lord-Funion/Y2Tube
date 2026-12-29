@@ -112,6 +112,61 @@ class ServiceTest(unittest.TestCase):
         self.cfg['youtube_enabled'] = False
         self.assertEqual(self.request('channels')[1]['items'], [])
 
+    def test_channel_confirmation_and_owner_isolation(self):
+        cid = 'UC' + 'Q'*22
+        vid = 'creator0001'
+        args = dict(action='add', channel=cid, id=vid, channel_permission=True)
+        self.cfg.update(youtube_enabled=True, channel_managers=[self.owner, self.other])
+        self.assertEqual(self.request('permissions')[1], dict(can_add=True, channels=[]))
+        video = dict(channel='Example Creator', title='Episode One', duration=75)
+        with patch.object(worker, 'source_info', return_value=video) as lookup:
+            self.assertEqual(self.request('permission', args)[1]['id'], vid)
+            self.assertEqual(self.request('permission', args)[1]['id'], vid)
+            self.request('permission', dict(action='resolve', id=vid, channel=cid))
+            lookup.assert_called_once_with(self.cfg, vid, cid)
+        self.assertEqual(self.request('permissions')[1]['channels'][0]['removable'], True)
+        self.assertEqual(self.request('uploads', {'channel': cid})[1]['total'], 1)
+        self.assertEqual(self.request('channels', owner=self.other)[1]['total'], 0)
+        self.assert_problem('video_not_in_catalog', self.request, 'info', {'id': vid}, self.other)
+        self.assertEqual(self.request('download', {'id': vid})[0], 202)
+        row = worker.claim(self.db)
+        with patch.object(worker, 'extract', return_value={'height': 360}) as extract, \
+                patch.object(worker, 'download_format', side_effect=lambda form, stream, f: f.write(self.binary)):
+            worker.process(self.db, self.cfg, row)
+            extract.assert_called_once_with(self.cfg, vid, 360, cid)
+        self.assertEqual(self.request('file', {'job': row['job']})[0], 200)
+        channels.index_path(cid).write_text(json.dumps({'creator0002': ['Another upload', 12]}))
+        self.assertEqual(self.request('channels')[1]['items'][0]['count'], 2)
+        self.request('permission', dict(action='remove', channel=cid))
+        self.assert_problem('video_not_in_catalog', self.request, 'file', {'job': row['job']})
+        self.assert_problem('video_not_in_catalog', self.request, 'download', {'id': 'creator0002'})
+        self.assert_problem('channel_permission_required', self.request, 'permission',
+                            dict(action='resolve', id=vid, channel=cid))
+        self.assertEqual(self.request('permissions')[1]['channels'], [])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM channel_picks').fetchone()[0], 0)
+
+    def test_grant_must_be_explicit_enabled_and_verified(self):
+        cid = 'UC' + 'Q'*22
+        args = dict(action='add', channel=cid, id='creator0001', channel_permission=True)
+        self.assert_problem('unauthorized', self.request, 'permission', args, 'anonymous')
+        self.assert_problem('channel_management_disabled', self.request, 'permission', args)
+        self.cfg.update(youtube_enabled=True, channel_managers=[self.owner])
+        self.assert_problem('channel_management_disabled', self.request, 'permission', args, self.other)
+        with patch.object(worker, 'source_info', side_effect=service.Problem(422, 'source_restricted_or_unavailable')) as lookup:
+            for value in (False, 1, 'true', None):
+                self.assert_problem('channel_permission_required', self.request, 'permission',
+                                    dict(args, channel_permission=value))
+            self.assert_problem('unexpected_field', self.request, 'permission', dict(args, url='https://example.test'))
+            self.assert_problem('invalid_channel', self.request, 'permission', dict(args, channel='name'))
+            self.assert_problem('source_restricted_or_unavailable', self.request, 'permission', args)
+            self.assertEqual(self.request('permissions')[1]['channels'], [])
+            (self.root / 'catalog.json').write_text(json.dumps({
+                args['id']: dict(source='youtube', youtube_permission=False)}))
+            self.assert_problem('video_excluded', self.request, 'permission', args)
+            lookup.assert_called_once()
+        self.cfg.update(youtube_channels={cid: 'Shared channel'})
+        self.assert_problem('channel_managed_by_server', self.request, 'permission', dict(action='remove', channel=cid))
+
     def test_channel_listing_and_source_constraints(self):
         cid = 'UC' + 'A' * 22
         source = dict(id='video000001', title='Live test', duration=21600, availability='public',

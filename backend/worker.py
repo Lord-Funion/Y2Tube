@@ -143,7 +143,7 @@ def allowed_source(info, video, channel_id, limit):
                 and 0 < (info.get('duration') or 0) <= limit)
 
 
-def extract(cfg, video, quality, channel_id=None):
+def source_info(cfg, video, channel_id=None):
     from yt_dlp import YoutubeDL
 
     class Log:
@@ -160,6 +160,11 @@ def extract(cfg, video, quality, channel_id=None):
         info = downloader.extract_info(f'https://www.youtube.com/watch?v={video}', download=False)
     if not allowed_source(info, video, channel_id, cfg['max_duration']):
         raise Problem(422, 'source_restricted_or_unavailable')
+    return info
+
+
+def extract(cfg, video, quality, channel_id=None):
+    info = source_info(cfg, video, channel_id)
     return choose_format(info.get('formats', []), quality, cfg['max_bytes'])
 
 
@@ -206,8 +211,9 @@ def deadline(seconds):
 
 
 def fetch(db, cfg, row, staging):
+    from channels import for_owner
     video = row['video']
-    entry = catalog(cfg).get(video)
+    entry = catalog(for_owner(db, cfg, row['owner'])).get(video)
     if not entry:
         raise Problem(404, 'video_not_in_catalog')
     stream = BoundStream(db, row['job'], cfg['max_bytes'])
@@ -263,6 +269,8 @@ def run():
         while row := claim(db):
             process(db, cfg, row)
             cleanup(db, cfg)
+        from channels import for_refresh
+        cfg = for_refresh(db, cfg)
     if cfg.get('youtube_channels'):
         from channels import daily
         daily(cfg)

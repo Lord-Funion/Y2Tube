@@ -49,6 +49,16 @@ def connect():
           owner TEXT NOT NULL, kind TEXT NOT NULL, window INTEGER NOT NULL,
           count INTEGER NOT NULL, PRIMARY KEY(owner, kind)
         );
+        CREATE TABLE IF NOT EXISTS channel_grants (
+          owner TEXT NOT NULL, channel TEXT NOT NULL, name TEXT NOT NULL,
+          video TEXT NOT NULL, confirmed INTEGER NOT NULL,
+          PRIMARY KEY(owner, channel)
+        );
+        CREATE TABLE IF NOT EXISTS channel_picks (
+          owner TEXT NOT NULL, channel TEXT NOT NULL, video TEXT NOT NULL,
+          title TEXT NOT NULL, duration INTEGER NOT NULL, added INTEGER NOT NULL,
+          PRIMARY KEY(owner, channel, video)
+        );
     ''')
     return db
 
@@ -78,13 +88,18 @@ def regular_size(path, max_bytes):
     return size if 0 < size <= max_bytes else 0
 
 
-def catalog(cfg):
+def manual_catalog():
     file = ROOT / 'catalog.json'
     if not regular_size(file, 2 * 1024 * 1024):
         raise Problem(503, 'catalog_unavailable')
     records = json.loads(file.read_text(encoding='utf-8'))
     if not isinstance(records, dict) or len(records) > 2000:
         raise Problem(503, 'invalid_catalog')
+    return records
+
+
+def catalog(cfg):
+    records = manual_catalog()
     result = {}
     for vid, entry in records.items():
         if not ID.fullmatch(vid) or not isinstance(entry, dict):
@@ -124,7 +139,7 @@ def details(vid, entry):
 def rate(db, cfg, owner, kind):
     now = int(time.time())
     start = now // 60 * 60
-    limit = cfg['downloads_per_minute'] if kind == 'download' else cfg['requests_per_minute']
+    limit = cfg['downloads_per_minute'] if kind in ('download', 'lookup') else cfg['requests_per_minute']
     with transaction(db):
         row = db.execute('SELECT window, count FROM limits WHERE owner=? AND kind=?',
                          (owner, kind)).fetchone()
@@ -178,7 +193,8 @@ def job_request(db, cfg, owner, op, args):
         if op == 'file':
             if row['state'] != 'ready':
                 raise Problem(409, 'file_not_ready')
-            if row['video'] not in catalog(cfg):
+            from channels import for_owner
+            if row['video'] not in catalog(for_owner(db, cfg, owner)):
                 raise Problem(404, 'video_not_in_catalog')
         if op == 'cancel':
             if row['state'] == 'ready' and not remove_file(MEDIA / f'{job}.mp4'):
@@ -257,6 +273,12 @@ def request(db, cfg, owner, op, args):
         return health(db, cfg)
     if op in ('status', 'file', 'cancel'):
         return job_request(db, cfg, owner, op, args)
+    from channels import for_owner, permissions, change_permission
+    if op == 'permission':
+        return change_permission(db, cfg, owner, args)
+    if op == 'permissions':
+        return 200, permissions(db, cfg, owner)
+    cfg = for_owner(db, cfg, owner)
     if op in ('channels', 'uploads'):
         return browse(cfg, op, args)
     if op == 'search':

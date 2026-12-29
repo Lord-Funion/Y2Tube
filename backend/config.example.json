@@ -5,6 +5,7 @@
   "require_https": true,
   "youtube_enabled": false,
   "youtube_channels": {},
+  "channel_managers": [],
   "youtube_aliases": {},
   "max_bytes": 268435456,
   "cache_bytes": 1073741824,

@@ -143,10 +143,10 @@ long https(const std::string &url, const std::string &auth, const char *method,
     option(CURLOPT_NOSIGNAL, 1L);
     option(CURLOPT_TIMEOUT, timeout);
     option(CURLOPT_CONNECTTIMEOUT, 6L);
-    option(CURLOPT_LOW_SPEED_TIME, transfer.file ? 35L : 12L);
+    option(CURLOPT_LOW_SPEED_TIME, timeout > 30L ? 35L : 12L);
     option(CURLOPT_LOW_SPEED_LIMIT, 1L);
     option(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(transfer.limit));
-    option(CURLOPT_USERAGENT, "Y2Tube/1.3");
+    option(CURLOPT_USERAGENT, "Y2Tube/1.4");
     option(CURLOPT_HTTPHEADER, headers.get());
     option(CURLOPT_CUSTOMREQUEST, method);
     option(CURLOPT_WRITEFUNCTION, receive);
@@ -241,7 +241,10 @@ Page public_page(const std::string &key, const std::string &path, bool results,
             if (url == base + "mqdefault.jpg" || url == base + "mqdefault_live.jpg")
                 thumb = url.substr(strlen("https://i.ytimg.com"));
         }
-        page.links.push_back({id, results ? display_text(title) : title, channel, thumb});
+        auto cid = snippet.value("channelId", "");
+        if (cid.size() != 24 || cid.compare(0, 2, "UC") != 0 ||
+            !std::all_of(cid.begin(), cid.end(), ascii_id)) cid.clear();
+        page.links.push_back({id, results ? display_text(title) : title, channel, thumb, cid});
     }
     return page;
 }
@@ -538,6 +541,44 @@ Json Client::json(const std::string &path, const char *method, const std::string
 
 static bool channel_id(const std::string &id) {
     return id.size() == 24 && id.compare(0, 2, "UC") == 0 && std::all_of(id.begin(), id.end(), ascii_id);
+}
+
+Permissions Client::permissions(const Progress &progress) const {
+    const auto data = json("/permissions", "GET", "", progress);
+    const auto &items = data.at("channels");
+    Permissions result{data.at("can_add").get<bool>(), {}};
+    if (!items.is_array() || items.size() > 2048) throw std::runtime_error("Invalid permission list");
+    for (const auto &item : items) {
+        Grant grant{item.at("id").get<std::string>(), human_text(item, "name", 480),
+                    item.at("removable").get<bool>()};
+        if (!channel_id(grant.id)) throw std::runtime_error("Invalid channel ID");
+        result.channels.push_back(std::move(grant));
+    }
+    return result;
+}
+
+Video Client::from_search(const Link &hit, bool confirm_channel, const Progress &progress) const {
+    if (!bare_id(hit.id) || !channel_id(hit.channel_id))
+        throw std::runtime_error("No channel ID for this video.");
+    Json body{{"action", confirm_channel ? "add" : "resolve"}, {"id", hit.id}, {"channel", hit.channel_id}};
+    if (confirm_channel) body["channel_permission"] = true;
+    Transfer response{max_json, 0, nullptr, {}, progress};
+    long code = request(settings, "/permissions", "POST", body.dump(), response, 38L);
+    if (code == 403) throw std::runtime_error("This pairing cannot add that video. Check channel permissions.");
+    if (code == 409) throw std::runtime_error("Remove an unused channel in Settings first.");
+    if (code == 422) throw std::runtime_error("Could not verify a public video from this channel within six hours.");
+    if (code == 502 || code == 504) throw std::runtime_error("Could not check this video on YouTube. Try again.");
+    if (code != 200) throw std::runtime_error(http_error(code));
+    auto video = parse_video(Json::parse(response.body));
+    if (video.id != hit.id) throw std::runtime_error("Unexpected video in catalog response");
+    return video;
+}
+
+void Client::revoke(const Grant &grant, const Progress &progress) const {
+    if (!grant.removable || !channel_id(grant.id)) throw std::runtime_error("Server-managed channel");
+    const auto data = json("/permissions", "POST",
+                           Json{{"action", "remove"}, {"channel", grant.id}}.dump(), progress);
+    if (data.at("removed") != grant.id) throw std::runtime_error("Could not verify removal");
 }
 
 std::vector<Channel> Client::shortcuts(const Progress &progress) const {

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "y2tube",
   "name": "Y2Tube",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "api": 2,
   "role": "app",
   "exec": "y2tube",

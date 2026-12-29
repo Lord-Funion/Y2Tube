@@ -64,6 +64,7 @@ try {
         '/y2tube/search' => ['GET' => 'search'],
         '/y2tube/channels' => ['GET' => 'channels'],
         '/y2tube/uploads' => ['GET' => 'uploads'],
+        '/y2tube/permissions' => ['GET' => 'permissions', 'POST' => 'permission'],
         '/y2tube/download' => ['POST' => 'download'],
         '/y2tube/status' => ['GET' => 'status'],
         '/y2tube/file' => ['GET' => 'file', 'DELETE' => 'cancel'],
@@ -84,7 +85,7 @@ try {
         problem(403, 'https_required');
     }
     if ($operation === 'version') {
-        respond(200, ['version' => '1.3.0', 'api' => 1]);
+        respond(200, ['version' => '1.4.0', 'api' => 1]);
     }
     $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
     if (!preg_match('/\ABearer ([A-Za-z0-9_-]{43,128})\z/D', $header, $match)) {
@@ -100,7 +101,7 @@ try {
         problem(401, 'unauthorized');
     }
     $input = $_GET;
-    if ($operation === 'download') {
+    if ($operation === 'download' || $operation === 'permission') {
         if (!preg_match('#\Aapplication/json(?:\s*;|\z)#i', $_SERVER['CONTENT_TYPE'] ?? '')) {
             problem(415, 'expected_json');
         }
@@ -126,7 +127,7 @@ try {
     }
     fwrite($pipes[0], json_encode([$owner, $operation, $input], JSON_THROW_ON_ERROR));
     fclose($pipes[0]);
-    stream_set_timeout($pipes[1], 8);
+    stream_set_timeout($pipes[1], $operation === 'permission' ? 32 : 8);
     $output = stream_get_contents($pipes[1], 131073);
     $timedOut = stream_get_meta_data($pipes[1])['timed_out'];
     fclose($pipes[1]);
