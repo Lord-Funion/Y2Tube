@@ -52,11 +52,24 @@ The operator supplies accurate titles, channel names and durations. Search match
 
 For an original source, give `originals/VIDEO_ID.mp4` the exact video ID from the catalog. Supply a progressive H.264/AAC MP4 and record its real duration and height. The host copies that file within the same size limits. For a YouTube source, set `youtube_enabled` only when applicable YouTube authorization covers automated access and delivery for offline playback, and mark individual entries only when you also have the rights to process them. Keep the authorization record with your private administrative files. Public availability alone does not grant those rights. The service uses no YouTube Data API quota or credentials. [YouTube Terms of Service](https://www.youtube.com/t/terms) · [YouTube API developer policies](https://developers.google.com/youtube/terms/developer-policies)
 
-Use atomic replacement when editing `config.json` and `catalog.json`. Removing an entry disables future file access even for an existing server job. Copies already on devices remain until their owners delete them or automatic deletion completes.
+## Approved channels
+
+Leave `youtube_channels` empty for manual approval only. If your authorization covers a channel's public uploads, enable `youtube_enabled` and put its stable channel ID and display name in the private config. An optional lower-case alias filters results by that channel when used as the first word of a search. This is a configuration excerpt with an illustrative ID.
+
+```json
+{
+  "youtube_channels": {"UCaaaaaaaaaaaaaaaaaaaaaa": "Example Creator"},
+  "youtube_aliases": {"example": "UCaaaaaaaaaaaaaaaaaaaaaa"}
+}
+```
+
+Run `python service.py sync-channels` in the service environment to rebuild up to 5,000 entries per channel from its Videos tab. Store the generated indexes under private `state/`. The scheduled worker checks one due channel per run, at most once a day per channel, and merges the newest 60 uploads into its index. If the refresh fails, the last successful index stays in place. A refresh reads listing metadata only. A search result never guarantees a compatible file. The worker checks the source ID, public visibility, age, live status, duration and channel ID again before downloading.
+
+Replace configuration and manual catalog files atomically. To revoke an entire channel, remove the ID and its aliases. To exclude a specific upload, keep a manual record with `source` set to `youtube` and `youtube_permission` set to false. Manual entries take precedence even if an ID also appears in a channel listing. A separate manual grant stays valid until removed or denied. The server checks catalog membership on each file request. Copies already on devices remain until deleted.
 
 ## Limits and troubleshooting
 
-Default bounds are 64 MiB per file, 30 minutes per video, four pending jobs across all tokens, two pending per token and one active transfer. Each pending job reserves its maximum size against a 256 MiB transient cache. Tokens are limited to 100 requests and six submissions per fixed minute. Schedule cleanup at least every five minutes. Completed copies expire after an hour. Pending jobs expire after 15 minutes, and failed or cancelled records are removed after an hour. Monitor hosting account limits and Apache access logs for invalid requests. Provision web-server connection and request timeouts appropriate to the file size and number of issued tokens.
+Default bounds are 256 MiB per file, six hours per video, four pending jobs across all tokens, two pending per token and one active transfer. Each pending job reserves its maximum size against a 1 GiB transient cache. Tokens are limited to 100 requests and six submissions per fixed minute. Schedule cleanup at least every five minutes. Completed copies expire after an hour. Source preparation has a 15-minute deadline. Queued jobs expire after 30 minutes, and failed or cancelled records are removed after an hour. Monitor hosting account limits and Apache access logs for invalid requests. Provision web-server connection and request timeouts appropriate to the file size and number of issued tokens.
 
 - Check `/version` without a token and `/health` with a bearer. `/health` verifies Python, SQLite, and the YouTube runtimes through the web SAPI.
 - If public version works and authenticated requests return 401, check how Apache passes `Authorization` into PHP. If PHP returns 503, check private filesystem permissions, `proc_open`, and the worker's absolute Python path.

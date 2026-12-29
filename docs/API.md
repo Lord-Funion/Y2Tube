@@ -6,16 +6,16 @@ The base URL is `https://YOUR-HOST/y2tube`. All responses use `Cache-Control: no
 | --- | --- | --- |
 | `GET /version` | None | `200` with `version` and `api` |
 | `GET /health` | None | `200` with runtime versions, queue counts and YouTube mode |
-| `GET /search` | `q`, 1–120 characters | `200` with `items`, up to 24 catalog matches |
+| `GET /search` | `q`, 1–120 characters and optional zero-based `offset` | `200` with up to 24 `items` and a boolean `more` |
 | `GET /info` or `GET /y2tube` at the host root | `id` | `200` with video metadata |
 | `GET /thumbnail` | `id` | `200` with an authorized JPEG |
 | `POST /download` | JSON `{"id":"VIDEO_ID","quality":360}` | `202` with a job snapshot |
 | `GET /status` | `job` | `200` with a job snapshot |
-| `GET /file` | `job` | `200` with the complete MP4 and `Content-Length` |
+| `GET /file` | `job` and optional zero-based `part` | `200` with the complete MP4 or one part and `Content-Length` |
 | `DELETE /file` | `job` | `200` with a job snapshot after cancellation or deletion |
 
 Video and thumbnail requests require exactly 11 ASCII letters, digits, underscores or hyphens. A video has `id`, `title`, `channel`, `duration` in seconds, `thumbnail` as a boolean, and `qualities` as an array of requested pixel-height caps. The initial YouTube caps are 240, 360 and 480. Extracted formats may be lower than the cap.
 
-Jobs have a random lowercase hexadecimal `job` ID, `video`, `quality`, `state`, `bytes`, `total`, `height`, and `error`. The last three fields may be null. Status covers `queued`, `running`, `cancelling`, `ready`, `cancelled` and `failed`. A request with the same token, ID and quality can return the existing unexpired job. This makes submission safe to retry after losing its response. A job belongs to the token that submitted it. Poll every two seconds and use `GET /file` only after `ready`. Range requests are unsupported. Clients use the whole response and restart interrupted transfers. `DELETE /file` cancels an active job or removes a ready server copy. A `cancelling` job still reserves resources until the worker acknowledges it.
+Jobs have a random lowercase hexadecimal `job` ID, `video`, `quality`, `state`, `bytes`, `total`, `height`, and `error`. The last three fields may be null. Status covers `queued`, `running`, `cancelling`, `ready`, `cancelled` and `failed`. A request with the same token, ID and quality can return the existing unexpired job. This makes submission safe to retry after losing its response. A job belongs to the token that submitted it. Poll every two seconds and use `GET /file` only after `ready`. Job snapshots advertise `part_bytes` (8 MiB). Request `part=0`, then successive parts until exactly `bytes` have been received. The last part may be shorter. Invalid part indexes return 416. Reissue interrupted parts before appending more data. Older clients can still omit `part` to retrieve the full file. `DELETE /file` cancels an active job or removes a ready server copy. A `cancelling` job still reserves resources until the worker acknowledges it.
 
 Common outcomes are `400` invalid input, `401` unauthorized, `404` unknown catalog item or job, `409` file not ready or in use, `410` expired server copy, `413` oversized input, `415` wrong content type, `429` limits reached, `503` service unavailable, and `507` storage reservation unavailable. Request handlers accept only the predefined routes and IDs. Private server paths and extracted media URLs stay on the server.

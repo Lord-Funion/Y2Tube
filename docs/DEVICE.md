@@ -8,12 +8,20 @@ Use Y2Linux with program interface 2, Beta 9.3.80 or newer. The build uses [Beta
 2. Disconnect USB. In **Home → Apps**, choose the Y2Tube entry on storage. Check the version and choose **Install** or **Update**. Update preserves settings and app data. Remove erases them. Get Apps is the separate store.
 3. Choose the installed Y2Tube entry and select **Open**. If Apps is hidden, check **Settings → Library → Home Menu**. See the [player guide](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/APPS.md).
 
+## Keyboard and appearance
+
+Use **Previous** and **Next** to move left and right. Tap **Back** to move up or **Play** to move down. Select types a key. Rows wrap. Choose **Search** or **Done** to submit, or hold Select for half a second and release. Choose **Cancel** to discard edits. Holding Back too long exits the app.
+
+**Shift** switches between one capital letter, caps lock and lowercase. **123**, **#+=**, **àé** and **abc** switch pages. **Del** erases one character. Use the wheel to navigate lists once the keyboard closes.
+
+The app adapts the [Reborn keyboard](https://github.com/SchulzCode/Y2Reborn/blob/ddbfa71794ea81dc20a306635d8ad5f17654935d/crates/reborn-ui/src/keyboard.rs) for Y2Linux app buttons and fonts. **Settings → Theme** switches between Reborn and Reborn Light. The SDK does not expose the active shell skin or a system keyboard dialog. Y2Tube saves its own choice.
+
 ## Public YouTube search
 
 1. In a personal [Google Cloud project](https://console.cloud.google.com/projectcreate), enable [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com). On [Credentials](https://console.cloud.google.com/apis/credentials), create an API key restricted to that API. Use a separate key for this player. See [Google's guide](https://docs.cloud.google.com/docs/authentication/api-keys).
 2. Use a plain-text editor on your computer. Save just the key on one line in `Y2Tube-search-key.txt`. In Windows Notepad, select **All files** and UTF-8. Copy the file to the top of Internal Storage, alongside Apps. Disconnect.
 3. Open **Y2Tube → Search → Search YouTube → Import from Internal Storage**. After the import, delete the key file from shared storage with the computer. Treat it like a password. Anyone with the key can use its quota. The app keeps it in its own storage in plain text. You can replace or forget it in **Settings → YouTube search key**. Revoke it in Google Cloud if the player is lost or the file is exposed.
-4. Use the wheel and Select to type. Next changes character sets, Previous deletes and Play submits. Select a result to see its channel, thumbnail when available and short URL. Select again to save the link. Reopen it from **Search → Saved links**. Select it again to remove it.
+4. Type a query and choose **Search**. Select a result to see its channel, thumbnail when available and short URL. Select again to save the link. Reopen it from **Search → Saved links**. Select it again to remove it.
 
 Public queries go directly to Google's [search endpoint](https://developers.google.com/youtube/data/reference/rest/v3/search/list), using video results, relevance ranking, strict SafeSearch and 15 results per page. More results requests another page. Ranking may differ from the signed-in website. Google sees the query, selected page, API key and network address. Thumbnails come from i.ytimg.com without credentials. Up to 40 bookmarked IDs are saved locally. Opening Saved links refreshes their metadata from Google and requires Wi-Fi. Unavailable videos may disappear from that list.
 
@@ -32,7 +40,9 @@ Place a private `Y2Tube-settings.json` in the root of Internal Storage or the SD
 }
 ```
 
-Use **Search → Search catalog** or **Open catalog ID or link**. Direct links only identify an entry already authorized by the server. On the details screen Select starts a transfer and Next queues one. The eight-entry queue lasts until exit. Keep the app open. Back cancels. The app checks available storage and server size before streaming to a temporary file. Interrupted files are discarded. At most 128 videos or 256 MiB can be kept. Individual files are capped at 64 MiB with a 48 MiB device reserve. Select a preferred 240p, 360p or 480p cap in Settings.
+Use **Search → Search catalog** or **Open catalog ID or link**. Direct links only identify an entry already authorized by the server. On the details screen Select starts a transfer and Next queues one. The eight-entry queue lasts until exit. Keep the app open. Back cancels. The app checks available storage and server size before streaming to a temporary file. Large transfers retry interrupted 8 MiB parts twice. Cancelling or leaving the app discards unfinished files. **More results** and **Previous page** move through 24 catalog entries at a time. When the server has a channel alias configured, type the alias alone or add words from the title.
+
+The library can hold up to 128 videos or 512 MiB, subject to available space. Y2Tube reserves 64 MiB for the device. Each video must be six hours or shorter and available as a compatible MP4 no larger than 256 MiB. Select a preferred 240p, 360p or 480p cap in Settings.
 
 **Saved videos** works offline. The player decodes H.264/AAC locally with a statically linked subset of FFmpeg. Play pauses or resumes. Back stops and keeps the file. Natural completion releases the file before the optional deletion. The default is to delete it. Manual deletion requires confirmation.
 
