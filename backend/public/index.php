@@ -29,6 +29,24 @@ function streamFile(string $filename, string $type, int $max, int $expected): ne
     while (ob_get_level() > 0 && ob_end_clean()) {
         // Stream directly without retaining the response in PHP output buffers.
     }
+    if ($type === 'video/mp4' && isset($_GET['part'])) {
+        $part = $_GET['part'];
+        $chunk = 8 << 20;
+        if (!is_string($part) || !preg_match('/\A[0-9]{1,3}\z/D', $part) ||
+            (int)$part * $chunk >= $expected) {
+            problem(416, 'invalid_part');
+        }
+        $offset = (int)$part * $chunk;
+        $length = min($chunk, $expected - $offset);
+        if (fseek($file, $offset) !== 0) {
+            problem(503, 'file_unavailable');
+        }
+        header('Content-Type: ' . $type);
+        header('Content-Length: ' . $length);
+        stream_copy_to_stream($file, fopen('php://output', 'wb'), $length);
+        fclose($file);
+        exit;
+    }
     header('Content-Type: ' . $type);
     header('Content-Length: ' . $stat['size']);
     fpassthru($file);
@@ -64,7 +82,7 @@ try {
         problem(403, 'https_required');
     }
     if ($operation === 'version') {
-        respond(200, ['version' => '1.0.0', 'api' => 1]);
+        respond(200, ['version' => '1.2.0', 'api' => 1]);
     }
     $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
     if (!preg_match('/\ABearer ([A-Za-z0-9_-]{43,128})\z/D', $header, $match)) {

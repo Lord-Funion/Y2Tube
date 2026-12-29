@@ -152,17 +152,17 @@ struct Player {
 
     void draw() {
         if (!y2_lit(program)) return;
-        y2_fill(program, 0, 0, y2_width(program), y2_height(program), 0x101216);
+        y2_fill(program, 0, 0, y2_width(program), y2_height(program), 0x06070A);
         if (!picture.pixels.empty())
             y2_image(program, (y2_width(program) - picture.width) / 2, (290 - picture.height) / 2,
                      picture.width, picture.height, picture.pixels.data());
         const auto short_title = title.substr(0, y2_text_fit(title.c_str(), 432, Y2_SMALL));
-        y2_text_sized(program, 23, 297, short_title.c_str(), 0xEDF1F7, Y2_SMALL);
+        y2_text_sized(program, 23, 297, short_title.c_str(), 0xF6F6F8, Y2_SMALL);
         y2_fill(program, 23, 323, 434, 4, 0x363944);
         y2_fill(program, 23, 323, static_cast<int>(434 * std::min<int64_t>(position, duration * 1000LL)
-            / std::max<int64_t>(1, duration * 1000LL)), 4, 0xFF6876);
+            / std::max<int64_t>(1, duration * 1000LL)), 4, 0x6EA0FF);
         y2_text_sized(program, 23, 332, paused ? "Play to resume     Back to stop" :
-            "Play to pause     Back to stop", 0xABB4C6, Y2_SMALL);
+            "Play to pause     Back to stop", 0xB4B8C2, Y2_SMALL);
         y2_present(program);
     }
 

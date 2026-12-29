@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import service
 import worker
+import channels
 
 
 class ServiceTest(unittest.TestCase):
@@ -24,6 +25,7 @@ class ServiceTest(unittest.TestCase):
             for key, value in {'ROOT': self.root, 'STATE': self.state, 'MEDIA': self.media}.items():
                 self.enterContext(patch.object(module, key, value))
         self.enterContext(patch.object(service, 'wake_worker'))
+        self.enterContext(patch.object(channels, 'STATE', self.state))
         self.owner = hashlib.sha256(b'owner').hexdigest()
         self.other = hashlib.sha256(b'other').hexdigest()
         self.ids = ('test0000001', 'test0000002', 'test0000003')
@@ -61,6 +63,42 @@ class ServiceTest(unittest.TestCase):
                             {'id': self.ids[0], 'url': 'https://example.test'})
         self.assertEqual(len(self.request('search', {'q': 'offLine creator'})[1]['items']), 3)
         self.assertEqual(self.request('info', {'id': self.ids[0]})[1]['qualities'], [360])
+
+    def test_channel_search_and_revocation(self):
+        cid = 'UC' + 'X' * 22
+        self.cfg.update(youtube_enabled=True, youtube_channels={cid: 'My Channel'}, youtube_aliases={'mc': cid})
+        items = {f'clip{i:07d}': ['Test film', 21600] for i in range(52)}
+        items[self.ids[0]] = ['Should not override a manual entry', 4]
+        items['clip9999999'] = ['Too long', 21601]
+        channels.index_path(cid).write_text(json.dumps(items))
+        self.assertEqual(self.request('info', {'id': self.ids[0]})[1]['channel'], 'Creator')
+        page = self.request('search', {'q': 'MC film'})[1]
+        self.assertTrue(page['more'])
+        self.assertEqual(len(page['items']), 24)
+        last = self.request('search', {'q': 'mc', 'offset': '48'})[1]
+        self.assertFalse(last['more'])
+        self.assertEqual(len(last['items']), 4)
+        self.assertEqual(last['items'][0]['duration'], 21600)
+        self.assert_problem('invalid_offset', self.request, 'search', {'q': 'mc', 'offset': '-1'})
+        self.assert_problem('video_not_in_catalog', self.request, 'download', {'id': 'clip9999999'})
+        self.cfg['youtube_channels'] = {}
+        self.assert_problem('video_not_in_catalog', self.request, 'download', {'id': 'clip0000001'})
+
+    def test_channel_listing_and_source_constraints(self):
+        cid = 'UC' + 'A' * 22
+        source = dict(id='video000001', title='Live test', duration=21600, availability='public',
+                      channel_id=cid, live_status='not_live')
+        listing = dict(channel_id=cid, _type='playlist', entries=[source])
+        self.assertIn(source['id'], channels.select_uploads(listing, cid, 21600))
+        self.assertTrue(worker.allowed_source(source, source['id'], cid, 21600))
+        for change in (dict(channel_id='different'), dict(availability='unlisted'), dict(age_limit=18),
+                       dict(duration=21601), dict(live_status='is_live')):
+            unsafe = dict(source, **change)
+            self.assertFalse(worker.allowed_source(unsafe, source['id'], cid, 21600))
+            with self.assertRaises(ValueError):
+                channels.select_uploads(dict(listing, entries=[unsafe]), cid, 21600)
+        with self.assertRaises(ValueError):
+            channels.select_uploads(listing, 'wrong', 21600)
 
     def test_transfer_status_isolation_delete_and_expiry(self):
         job = self.download()

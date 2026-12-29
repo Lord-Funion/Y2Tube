@@ -105,6 +105,12 @@ def catalog(cfg):
         elif entry.get('source') != 'youtube':
             raise Problem(503, 'invalid_catalog')
         result[vid] = entry
+    if cfg.get('youtube_channels'):
+        from channels import entries
+        for vid, entry in entries(cfg):
+            # Explicit permissions (including denied entries) take precedence.
+            if vid not in records:
+                result.setdefault(vid, entry)
     return result
 
 
@@ -130,8 +136,8 @@ def rate(db, cfg, owner, kind):
 
 
 def public_job(row):
-    return {key: row[key] for key in ('job', 'video', 'quality', 'state', 'bytes', 'total',
-                                       'height', 'error')}
+    return dict({key: row[key] for key in ('job', 'video', 'quality', 'state', 'bytes', 'total',
+                                          'height', 'error')}, part_bytes=8 << 20)
 
 
 def enqueue(db, cfg, owner, vid, quality):
@@ -230,16 +236,26 @@ def request(db, cfg, owner, op, args):
         query = args.get('q')
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 120:
             raise Problem(400, 'invalid_query')
+        offset = validated(args.get('offset', '0'), re.compile(r'[0-9]{1,6}'), 'invalid_offset')
+        skip = int(offset)
         words = query.casefold().split()
+        channel = cfg.get('youtube_aliases', {}).get(words[0])
+        if channel:
+            words.pop(0)
         matches = []
         records = catalog(cfg)
         for vid, entry in records.items():
+            if channel and entry.get('channel_id') != channel:
+                continue
             text = f"{entry['title']} {entry['channel']} {vid}".casefold()
             if all(word in text for word in words):
-                matches.append(details(vid, entry))
+                if skip:
+                    skip -= 1
+                    continue
                 if len(matches) == 24:
-                    break
-        return 200, {'items': matches}
+                    return 200, {'items': matches, 'more': True}
+                matches.append(details(vid, entry))
+        return 200, {'items': matches, 'more': False}
     vid = validated(args.get('id'), ID, 'invalid_video_id')
     entry = catalog(cfg).get(vid)
     if not entry:
@@ -277,8 +293,14 @@ def main():
 
         run()
         return
+    if sys.argv[1:] == ['sync-channels']:
+        from channels import approved, refresh
+        cfg = config()
+        for cid, name in approved(cfg):
+            print(name, refresh(cfg, cid, full=True))
+        return
     if sys.argv[1:] != ['request']:
-        raise SystemExit('usage: service.py request|work|token')
+        raise SystemExit('usage: service.py request|work|token|sync-channels')
     try:
         with contextlib.closing(connect()) as db:
             reply = request(db, config(), *json.loads(sys.stdin.buffer.read(16384)))

@@ -55,6 +55,7 @@ Settings parse_settings(const std::string &raw, Settings settings, bool require_
     settings.token = j.value("token", std::string{});
     settings.quality = j.value("quality", settings.quality);
     settings.cleanup = j.value("delete_after_playback", settings.cleanup);
+    settings.light = j.value("light_theme", settings.light);
     if (!valid_server(settings.api) || !valid_height(settings.quality) ||
         ((require_token || !settings.token.empty()) && !valid_token(settings.token)))
         throw std::runtime_error("Invalid server, pairing token, or resolution");
@@ -142,10 +143,10 @@ long https(const std::string &url, const std::string &auth, const char *method,
     option(CURLOPT_NOSIGNAL, 1L);
     option(CURLOPT_TIMEOUT, timeout);
     option(CURLOPT_CONNECTTIMEOUT, 6L);
-    option(CURLOPT_LOW_SPEED_TIME, 12L);
+    option(CURLOPT_LOW_SPEED_TIME, transfer.file ? 35L : 12L);
     option(CURLOPT_LOW_SPEED_LIMIT, 1L);
     option(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(transfer.limit));
-    option(CURLOPT_USERAGENT, "Y2Tube/1.1");
+    option(CURLOPT_USERAGENT, "Y2Tube/1.2");
     option(CURLOPT_HTTPHEADER, headers.get());
     option(CURLOPT_CUSTOMREQUEST, method);
     option(CURLOPT_WRITEFUNCTION, receive);
@@ -427,7 +428,7 @@ Settings load_settings(y2_program *p) {
 
 void save_settings(y2_program *p, const Settings &s) {
     auto data = Json{{"api_url", s.api}, {"token", s.token}, {"quality", s.quality},
-                     {"delete_after_playback", s.cleanup}}.dump();
+                     {"delete_after_playback", s.cleanup}, {"light_theme", s.light}}.dump();
     if (y2_save(p, "settings.json", data.data(), data.size()) != 0)
         throw std::runtime_error("Could not save settings");
 }
@@ -535,9 +536,11 @@ Json Client::json(const std::string &path, const char *method, const std::string
     return Json::parse(answer.body);
 }
 
-std::vector<Video> Client::search(const std::string &query, const Progress &report) const {
+std::vector<Video> Client::search(const std::string &query, int offset, bool &more, const Progress &report) const {
     if (query.empty() || query.size() > 120) throw std::runtime_error("Use a search of 1 to 120 bytes");
-    auto data = json("/search?q=" + encode(query), "GET", "", report).at("items");
+    const auto page = json("/search?q=" + encode(query) + "&offset=" + std::to_string(offset), "GET", "", report);
+    const auto &data = page.at("items");
+    more = page.value("more", false) && data.size() == 24 && offset <= 999975;
     if (!data.is_array() || data.size() > 24) throw std::runtime_error("Invalid catalog response");
     std::vector<Video> videos;
     for (const auto &item : data) videos.push_back(parse_video(item));
@@ -568,7 +571,7 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
     if (statvfs(partial.parent_path().c_str(), &space) < 0)
         throw std::runtime_error("Could not check available storage");
     const uint64_t free = uint64_t(space.f_frsize) * space.f_bavail;
-    constexpr uint64_t reserve = 48u << 20;
+    constexpr uint64_t reserve = 64u << 20;
     const auto remaining = shelf_limit - std::min(shelf_limit, shelf.used());
     const uint64_t room = std::min({file_limit, remaining, free > reserve ? free - reserve : 0});
     if (room < 12) throw std::runtime_error("Y2Tube storage is full");
@@ -587,12 +590,18 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
     try {
         unsigned attempts = 0;
         while (right_job(j, video.id, key) && (j.at("state") == "queued" || j.at("state") == "running")) {
-            if (++attempts > 360) throw std::runtime_error("Server preparation timed out");
+            if (++attempts > 900) throw std::runtime_error("Server preparation timed out");
             const auto whole = j.find("total");
             int part = whole != j.end() && whole->is_number_unsigned()
                 ? percent(j.value("bytes", uint64_t(0)), whole->get<uint64_t>()) : -1;
             if (!status("Preparing video", part, 2000)) throw std::runtime_error("Cancelled");
             j = json("/status?job=" + key, "GET", "", live);
+        }
+        if (right_job(j, video.id, key) && j.at("state") == "failed") {
+            if (j.at("error") == "video_too_large")
+                throw std::runtime_error("Over 256 MiB. Try a shorter video or lower resolution.");
+            if (j.at("error") == "compatible_format_unavailable")
+                throw std::runtime_error("No compatible MP4 fits this resolution and the 256 MiB limit.");
         }
         if (!right_job(j, video.id, key) || j.at("state") != "ready")
             throw std::runtime_error("The server could not prepare this video");
@@ -602,12 +611,30 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
             throw std::runtime_error("Video exceeds the requested resolution or available storage");
         std::unique_ptr<FILE, decltype(&fclose)> output(fopen(partial.c_str(), "w+b"), fclose);
         if (!output) throw std::runtime_error("Could not open temporary storage");
-        const Progress update = [&](uint64_t done, uint64_t) {
-            return status("Saving video", percent(done, bytes), 0);
-        };
-        Transfer transfer{static_cast<size_t>(bytes), 0, output.get(), {}, update};
-        if (request(settings, "/file?job=" + key, "GET", "", transfer, 180L) != 200 ||
-            transfer.size != bytes || fflush(output.get()) != 0 || fseek(output.get(), 0, SEEK_SET) != 0)
+        constexpr uint64_t chunk = 8u << 20;
+        const bool split = bytes > chunk && j.value("part_bytes", uint64_t(0)) == chunk;
+        for (uint64_t start = 0; start < bytes;) {
+            const auto length = split ? std::min(bytes - start, chunk) : bytes;
+            const auto path = "/file?job=" + key + (split ? "&part=" + std::to_string(start / chunk) : "");
+            const Progress update = [&](uint64_t done, uint64_t) {
+                return status("Saving video", percent(start + done, bytes), 0);
+            };
+            for (int attempt = 0;; ++attempt) {
+                Transfer transfer{static_cast<size_t>(length), 0, output.get(), {}, update};
+                try {
+                    if (request(settings, path, "GET", "", transfer, split ? 300L : 1800L) != 200 ||
+                        transfer.size != length) throw std::runtime_error("The file transfer was incomplete");
+                    break;
+                } catch (const std::runtime_error &) {
+                    if (!split || attempt >= 2 || transfer.cancelled || ending || ferror(output.get()) ||
+                        fseek(output.get(), static_cast<long>(start), SEEK_SET) != 0) throw;
+                    if (!status("Retrying transfer", percent(start, bytes), 1000))
+                        throw std::runtime_error("Cancelled");
+                }
+            }
+            start += length;
+        }
+        if (fflush(output.get()) != 0 || fseek(output.get(), 0, SEEK_SET) != 0)
             throw std::runtime_error("The file transfer was incomplete");
         char header[8];
         if (fread(header, 1, sizeof(header), output.get()) != sizeof(header) ||
@@ -627,7 +654,7 @@ int quality_for(const Video &v, int preferred) {
 
 std::string size_label(uint64_t bytes) {
     char display[40];
-    std::snprintf(display, sizeof(display), "%.1f MB", bytes / 1048576.0);
+    std::snprintf(display, sizeof(display), "%.1f MiB", bytes / 1048576.0);
     return display;
 }
 }

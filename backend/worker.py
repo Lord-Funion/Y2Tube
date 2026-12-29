@@ -135,7 +135,15 @@ def choose_format(formats, quality, limit):
     return max(eligible, key=lambda f: (f['height'], f.get('tbr') or 0))
 
 
-def extract(cfg, video, quality):
+def allowed_source(info, video, channel_id, limit):
+    return bool(info and info.get('id') == video and info.get('availability') in ('public', 'unlisted')
+                and (channel_id is None or (info.get('channel_id') == channel_id
+                                            and info.get('availability') == 'public'))
+                and not info.get('age_limit') and info.get('live_status') in ('not_live', 'was_live')
+                and 0 < (info.get('duration') or 0) <= limit)
+
+
+def extract(cfg, video, quality, channel_id=None):
     from yt_dlp import YoutubeDL
 
     class Log:
@@ -150,9 +158,7 @@ def extract(cfg, video, quality):
                     'allowed_extractors': ['youtube'], 'proxy': '',
                     'js_runtimes': {'deno': {'path': cfg['deno']}}}) as downloader:
         info = downloader.extract_info(f'https://www.youtube.com/watch?v={video}', download=False)
-    if (not info or info.get('id') != video or info.get('availability') not in ('public', 'unlisted')
-            or info.get('age_limit', 0) or info.get('live_status') not in ('not_live', 'was_live')
-            or not 0 < (info.get('duration') or 0) <= cfg['max_duration']):
+    if not allowed_source(info, video, channel_id, cfg['max_duration']):
         raise Problem(422, 'source_restricted_or_unavailable')
     return choose_format(info.get('formats', []), quality, cfg['max_bytes'])
 
@@ -216,7 +222,7 @@ def fetch(db, cfg, row, staging):
                 count = stream.copy(source, target, size)
             height = entry['height']
         else:
-            form = extract(cfg, video, row['quality'])
+            form = extract(cfg, video, row['quality'], entry.get('channel_id'))
             count = download_format(form, stream, target)
             height = form['height']
         target.flush()
@@ -257,3 +263,6 @@ def run():
         while row := claim(db):
             process(db, cfg, row)
             cleanup(db, cfg)
+    if cfg.get('youtube_channels'):
+        from channels import daily
+        daily(cfg)

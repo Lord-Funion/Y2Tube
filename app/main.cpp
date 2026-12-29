@@ -1,6 +1,6 @@
 #include "client.hpp"
 #include "player.hpp"
-#include "y2ui.h"
+#include "reborn.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -13,8 +13,9 @@ namespace {
 using namespace tube;
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t ink = 0xEDF1F7, dim = 0xA2AEC4, rose = 0xFF6778;
-constexpr uint32_t night = 0x141820, card = 0x202735, active = 0x303444;
+using reborn::rounded;
+const auto &ink = reborn::colors.text, &dim = reborn::colors.muted, &accent = reborn::colors.accent;
+const auto &night = reborn::colors.background, &card = reborn::colors.subtle, &active = reborn::colors.focus;
 constexpr size_t queue_limit = 8;
 
 std::string clip(const std::string &text, int width, y2_size size) {
@@ -37,7 +38,7 @@ class App {
 
 public:
     App(y2_program *program, const char *home) : p(program), key(search_key(p)), shelf(home) {
-        try { settings = load_settings(p); }
+        try { settings = load_settings(p); reborn::theme(settings.light); }
         catch (const std::exception &) {
             message("Settings", "Saved settings could not be read. Pair Y2Tube again in Settings.");
         }
@@ -66,10 +67,50 @@ public:
     }
 
 private:
-    int menu(const char *title, const std::vector<y2_item> &items, int start = 0) {
-        int ans = y2_menu(p, title, items.data(), static_cast<int>(items.size()), start);
-        if (ans == Y2_MUST_END) ending = true;
-        return ans;
+    int menu(const char *title, const std::vector<y2_item> &items, int start = 0,
+             const std::string &note = "") {
+        const int count = static_cast<int>(items.size());
+        if (!count) return -1;
+        int selected = std::clamp(start, 0, count - 1), first = 0;
+        constexpr int shown = 6, step = 53;
+        for (bool draw = true; !ending;) {
+            if (draw && y2_lit(p)) {
+                first = std::clamp(first, std::max(0, selected - shown + 1), selected);
+                box(0, 0, 480, 360, night);
+                const std::string right = count > shown
+                    ? std::to_string(selected + 1) + " / " + std::to_string(count) : note;
+                int edge = 464 - y2_text_width(right.c_str(), Y2_SMALL);
+                line(16, (38 - y2_line_height(Y2_NORMAL)) / 2, clip(title, edge - 28, Y2_NORMAL), ink);
+                line(edge, (38 - y2_line_height(Y2_SMALL)) / 2, right, dim, Y2_SMALL);
+                for (int i = first; i < std::min(count, first + shown); ++i) {
+                    const auto &item = items[i];
+                    int y = 38 + step * (i - first), limit = 450;
+                    if (i == selected) rounded(p, 9, y + 2, 460, step - 4, 13, active);
+                    if (item.note && *item.note) {
+                        auto detail = clip(item.note, 178, Y2_SMALL);
+                        int x = limit - y2_text_width(detail.c_str(), Y2_SMALL);
+                        line(x, y + (step - y2_line_height(Y2_SMALL)) / 2, detail, dim, Y2_SMALL);
+                        limit = x - 12;
+                    }
+                    line(24, y + (step - y2_line_height(Y2_NORMAL)) / 2,
+                         clip(item.label, limit - 24, Y2_NORMAL), ink);
+                }
+                if (count > shown) {
+                    int h = std::max(12, step * shown * shown / count);
+                    box(474, 38 + first * (step * shown - h) / (count - shown), 3, h, dim);
+                }
+                y2_present(p);
+            }
+            const auto e = y2_wait(p, -1);
+            draw = e.kind == Y2_REDRAW;
+            if (e.kind == Y2_END) ending = true;
+            if (e.kind == Y2_RELEASED && e.button == Y2_BACK) return -1;
+            if (e.kind != Y2_PRESSED) continue;
+            if (e.button == Y2_SELECT) return selected;
+            if (e.button == Y2_WHEEL_ON && selected + 1 < count) { ++selected; draw = true; }
+            if (e.button == Y2_WHEEL_BACK && selected > 0) { --selected; draw = true; }
+        }
+        return -1;
     }
 
     void message(const char *title, const char *text) {
@@ -83,7 +124,7 @@ private:
     }
 
     bool enter(const char *title, char *buffer, size_t size) {
-        int ans = y2_enter_text(p, title, buffer, size);
+        int ans = reborn::Keyboard().run(p, title, buffer, size);
         if (ans == Y2_MUST_END) ending = true;
         return ans == 0 && *buffer;
     }
@@ -98,61 +139,30 @@ private:
 
     void header() {
         box(0, 0, 480, 360, night);
-        box(20, 18, 36, 28, rose);
-        for (int x = 0; x < 12; ++x) box(32 + x, 24 + x / 2, 1, 16 - x, night);
-        line(67, 11, "Y2Tube", ink, Y2_LARGE);
-        box(20, 57, 440, 1, 0x363D4C);
-    }
-
-    void draw_home(int selected) {
-        header();
-        const auto saved = shelf.items();
-        uint64_t bytes = 0;
-        for (const auto &item : saved) bytes += item.bytes;
-        const std::string pairing = valid_token(settings.token) ? "Private catalog" : "Pair in Settings";
-        const std::string budget = size_label(bytes) + " / 256 MB";
-        box(20, 70, 440, 48, card);
-        line(34, 79, pairing, ink);
-        line(445 - y2_text_width(budget.c_str(), Y2_SMALL), 84, budget, dim, Y2_SMALL);
-        const std::string found = std::to_string(saved.size()) + " saved";
-        const std::string queued = std::to_string(queue.size()) + " queued";
-        const char *labels[] = {"Search", "Saved videos", "Download queue", "Settings", "Open catalog ID or link"};
-        const char *notes[] = {"YouTube / Catalog", found.c_str(), queued.c_str(), "", ""};
-        for (int i = 0; i < 5; ++i) {
-            const int top = 126 + i * 41;
-            if (i == selected) {
-                box(20, top, 440, 37, active);
-                box(20, top, 3, 37, rose);
-            }
-            line(35, top + 3, labels[i], i == selected ? ink : dim);
-            line(445 - y2_text_width(notes[i], Y2_SMALL), top + 8, notes[i], dim, Y2_SMALL);
-        }
-        y2_present(p);
+        line(16, 8, "Y2Tube", ink);
     }
 
     int home(int selected) {
-        for (bool draw = true; !ending;) {
-            if (draw && y2_lit(p)) draw_home(selected);
-            const auto e = y2_wait(p, -1);
-            draw = e.kind == Y2_REDRAW;
-            if (e.kind == Y2_END) ending = true;
-            if (e.kind == Y2_RELEASED && e.button == Y2_BACK) return -1;
-            if (e.kind != Y2_PRESSED) continue;
-            if (e.button == Y2_SELECT) return selected;
-            if (e.button == Y2_WHEEL_ON) { selected = (selected + 1) % 5; draw = true; }
-            if (e.button == Y2_WHEEL_BACK) { selected = (selected + 4) % 5; draw = true; }
-        }
-        return -1;
+        const auto saved = shelf.items();
+        uint64_t bytes = 0;
+        for (const auto &item : saved) bytes += item.bytes;
+        const std::string budget = size_label(bytes) + " / 512 MiB";
+        const auto count = std::to_string(saved.size()), waiting = std::to_string(queue.size());
+        return menu("Y2Tube", {
+            {"Search", "YouTube / Catalog"}, {"Saved videos", count.c_str()},
+            {"Download queue", waiting.c_str()}, {"Settings", valid_token(settings.token) ? "" : "Pair device"},
+            {"Open catalog ID or link", nullptr}
+        }, selected, budget);
     }
 
     void paint_status() {
         if (!y2_lit(p)) return;
         header();
-        box(20, 106, 440, 132, card);
+        rounded(p, 20, 106, 440, 132, 16, card);
         line(39, 128, status_label, ink);
         if (part >= 0) {
-            box(39, 189, 402, 7, 0x404759);
-            box(39, 189, 402 * std::min(100, part) / 100, 7, rose);
+            box(39, 189, 402, 7, active);
+            box(39, 189, 402 * std::min(100, part) / 100, 7, accent);
             line(39, 203, std::to_string(part) + "%", dim, Y2_SMALL);
         }
         line(24, 307, "Back to cancel", dim, Y2_SMALL);
@@ -254,7 +264,7 @@ private:
         for (bool draw = true; !ending;) {
             if (draw && y2_lit(p)) {
                 header();
-                line(328, 21, "YouTube", dim, Y2_SMALL);
+                line(387, 13, "YouTube", dim, Y2_SMALL);
                 if (!thumb.pixels.empty()) y2_image(p, 20, 76, thumb.width, thumb.height, thumb.pixels.data());
                 const int left = thumb.pixels.empty() ? 24 : 225;
                 auto text = hit.title;
@@ -267,8 +277,7 @@ private:
                 }
                 line(left, 161, clip(hit.channel, 456 - left, Y2_SMALL), dim, Y2_SMALL);
                 line(23, 203, "youtu.be/" + hit.id, ink);
-                box(20, 247, 440, 43, active);
-                box(20, 247, 3, 43, rose);
+                rounded(p, 20, 247, 440, 43, 13, active);
                 line(35, 252, saved ? "Remove saved link" : "Save link", ink);
                 line(24, 310, "Downloads are available in your catalog.", dim, Y2_SMALL);
                 y2_present(p);
@@ -305,16 +314,27 @@ private:
             if (!ending && !cancelled) details(video);
             return;
         }
-        auto videos = client.search(input, progress);
-        if (ending || cancelled) return;
-        if (videos.empty()) { message("Search catalog", "No matches in this catalog."); return; }
-        std::vector<y2_item> choices;
-        for (const auto &video : videos) choices.push_back({video.title.c_str(), video.channel.c_str()});
-        int selected = 0;
+        int offset = 0;
         while (!ending) {
-            selected = menu("Search results", choices, selected);
-            if (selected < 0) return;
-            details(videos.at(static_cast<size_t>(selected)));
+            bool more = false;
+            auto videos = client.search(input, offset, more, progress);
+            if (ending || cancelled) return;
+            if (videos.empty()) { message("Search catalog", "No matches in this catalog."); return; }
+            std::vector<y2_item> choices;
+            for (const auto &video : videos) choices.push_back({video.title.c_str(), video.channel.c_str()});
+            if (more) choices.push_back({"More results", nullptr});
+            if (offset) choices.push_back({"Previous page", nullptr});
+            int selected = 0;
+            while (!ending) {
+                selected = menu("Search results", choices, selected);
+                if (selected < 0) return;
+                auto index = static_cast<size_t>(selected);
+                if (index >= videos.size()) {
+                    offset += more && index == videos.size() ? 24 : -24;
+                    break;
+                }
+                details(videos[index]);
+            }
         }
     }
 
@@ -329,7 +349,10 @@ private:
         const int height = quality_for(v, settings.quality);
         const bool saved = shelf.has(v.id);
         char duration[48];
-        snprintf(duration, sizeof(duration), "%d:%02d  /  up to %dp", v.duration / 60, v.duration % 60, height);
+        if (v.duration >= 3600)
+            snprintf(duration, sizeof(duration), "%d:%02d:%02d  /  %dp max", v.duration / 3600,
+                     v.duration / 60 % 60, v.duration % 60, height);
+        else snprintf(duration, sizeof(duration), "%d:%02d  /  %dp max", v.duration / 60, v.duration % 60, height);
         for (bool draw = true;;) {
             if (draw && y2_lit(p)) {
                 header();
@@ -343,8 +366,7 @@ private:
                 } else line(left, 98, top, ink);
                 line(left, 145, clip(v.channel, 454 - left, Y2_SMALL), dim, Y2_SMALL);
                 line(left, 169, duration, dim, Y2_SMALL);
-                box(20, 241, 440, 45, active);
-                box(20, 241, 3, 45, rose);
+                rounded(p, 20, 241, 440, 45, 13, active);
                 line(35, 247, saved ? "Play saved video" : "Download video", ink);
                 if (!saved) line(24, 306, "Select downloads now     Next adds to queue", dim, Y2_SMALL);
                 y2_present(p);
@@ -452,7 +474,8 @@ private:
                 {"Pairing file from Internal Storage", nullptr}, {"Pairing file from SD card", nullptr},
                 {"API server", nullptr}, {"Download resolution", quality.c_str()},
                 {"Delete after playback", settings.cleanup ? "On" : "Off"},
-                {"YouTube search key", key.empty() ? "Set up" : "Imported"}
+                {"YouTube search key", key.empty() ? "Set up" : "Imported"},
+                {"Theme", settings.light ? "Reborn Light" : "Reborn"}
             }, selected);
             if (selected < 0) return;
             if (selected == 5) { key_settings(); continue; }
@@ -471,10 +494,12 @@ private:
                 revised.api = server;
             } else if (selected == 3) {
                 revised.quality = settings.quality == 240 ? 360 : settings.quality == 360 ? 480 : 240;
-            } else revised.cleanup = !settings.cleanup;
+            } else if (selected == 6) revised.light = !settings.light;
+            else revised.cleanup = !settings.cleanup;
             save_settings(p, revised);
             if (settings.api != revised.api || settings.token != revised.token) queue.clear();
             settings = std::move(revised);
+            reborn::theme(settings.light);
             if (selected < 2) message("Y2Tube paired", "Pairing saved locally. You can remove the setup file from storage.");
         }
     }
@@ -482,7 +507,7 @@ private:
 }
 
 int main() {
-    y2_style = {night, ink, dim, rose, 0x141820};
+    reborn::theme(false);
     y2_program *program = y2_open();
     if (!program) return 1;
     const char *home = std::getenv("Y2_PROGRAM_DATA");

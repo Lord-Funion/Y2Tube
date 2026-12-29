@@ -11,14 +11,15 @@
 namespace tube {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
-constexpr uint64_t file_limit = 64u << 20;
-constexpr uint64_t shelf_limit = 256u << 20;
+constexpr uint64_t file_limit = 256u << 20;
+constexpr uint64_t shelf_limit = 512u << 20;
 
 struct Settings {
     std::string api = "https://api.lordfunion.dev/y2tube";
     std::string token;
     int quality = 360;
     bool cleanup = true;
+    bool light = false;
 };
 
 struct Video {
@@ -81,7 +82,7 @@ class Client {
     const Settings &settings;
 public:
     explicit Client(const Settings &config) : settings(config) {}
-    std::vector<Video> search(const std::string &query, const Progress &) const;
+    std::vector<Video> search(const std::string &query, int offset, bool &more, const Progress &) const;
     Video info(const std::string &id, const Progress &) const;
     std::string thumbnail(const std::string &id, const Progress &) const;
     void download(const Video &, int height, Shelf &, const Status &, const bool &ending) const;

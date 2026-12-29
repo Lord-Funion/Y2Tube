@@ -9,3 +9,7 @@ The Y2Linux SDK C library (SchulzCode/Y2Linux, baseline-344) and
 JSON for Modern C++ (Copyright 2013 - 2025 Niels Lohmann) are under
 the MIT license reproduced in LICENSE.txt.
 The SDK font has a separate notice in LICENSE-DejaVu.txt.
+
+Keyboard, layout and color tokens adapted from SchulzCode/Y2Reborn
+(ddbfa717, crates/reborn-ui). Copyright (c) 2026 Reborn contributors.
+Used under the MIT license reproduced in LICENSE.txt.

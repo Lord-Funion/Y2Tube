@@ -22,10 +22,13 @@ BUILD = ROOT / "app/build"
 MANIFEST = json.loads((ROOT / "app/manifest.json").read_text())
 PNG = runpy.run_path(str(ROOT / "Y2Linux/sdk/y2app"))["png"]
 VID = "aaaaaaaaaaa"
-SEARCH = "select; wheel 1; select; select; play; wait 550; shot 04-search; select; wait 500; shot 05-details"
+DONE = "back; back; previous; select; "
+TYPE_A = "play; select; " + DONE
+SEARCH = "select; wheel 1; select; " + TYPE_A + "wait 550; shot 04-search; select; wait 500; shot 05-details"
 PLAY = "wheel 1; select; select; select"
 CALLS = []
 SEARCH_CALLS = []
+PARTS = []
 FAKE_KEY = secrets.token_urlsafe(30)
 
 
@@ -77,6 +80,14 @@ class TLS(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if self.command == "GET" and self.path.startswith("/y2tube/file?"):
+                if "part" in parse_qs(request.query):
+                    part = int(parse_qs(request.query)["part"][0])
+                    PARTS.append(part)
+                    if part == 2 and PARTS.count(part) == 1:
+                        self.wfile.write(data[:12345])
+                        return
+                    self.wfile.write(data)
+                    return
                 if self.fail_transfer:
                     self.wfile.write(data[:1200])
                     return
@@ -97,7 +108,7 @@ def site(work):
     base = work / "server"
     for name in ("public", "originals", "artwork", "state"):
         (base / name).mkdir(parents=True)
-    for name in ("public/index.php", "service.py", "worker.py"):
+    for name in ("public/index.php", "service.py", "worker.py", "channels.py"):
         shutil.copyfile(ROOT / "backend" / name, base / name)
     cfg = json.loads((ROOT / "backend/config.example.json").read_text())
     token = secrets.token_urlsafe(32)
@@ -127,7 +138,7 @@ def site(work):
     proc = subprocess.Popen(["php", "-S", f"127.0.0.1:{https.php}", "public/index.php"], cwd=base)
     threading.Thread(target=https.serve_forever, daemon=True).start()
     pairing = dict(api_url=f"https://127.0.0.1:{https.server_port}/y2tube", token=token, quality=360,
-                   delete_after_playback=True)
+                   delete_after_playback=True, light_theme=False)
     return https, proc, pairing, clip
 
 
@@ -152,7 +163,7 @@ def test(work, pairing, clip):
                    Y2_SIM_PERMISSIONS=" ".join(MANIFEST["permissions"]), Y2_SIM_FILES=str(files.parent),
                    Y2_SIM_SHOTS=str(work), Y2_SIM_SCRIPT=script + "; end", SSL_CERT_FILE=str(work / "ca.pem"),
                    ASAN_OPTIONS="detect_leaks=0:hard_rss_limit_mb=1024")
-        result = subprocess.run([BUILD / "sim/app"], cwd=work, env=env, timeout=20)
+        result = subprocess.run([BUILD / "sim/app"], cwd=work, env=env, timeout=35)
         for shot in work.glob("*.ppm"):
             (shots / (shot.stem + ".png")).write_bytes(PNG(shot.read_bytes()))
         result.check_returncode()
@@ -169,7 +180,7 @@ def test(work, pairing, clip):
     (videos / "download.part").write_bytes(b"abandoned")
     unrelated = videos / "family.mp4"
     unrelated.write_bytes(b"unrelated")
-    drive("direct ID", "wheel 4; select; " + "select; " * 11 + "play; wait 750; shot direct")
+    drive("direct ID", "wheel 4; select; shot 17-keyboard; play; " + "select; " * 11 + DONE + "wait 750; shot direct")
     assert ("GET", "/y2tube/info", 200) in CALLS
     assert not (videos / "download.part").exists() and unrelated.exists()
     colorful("direct", 20, 79, 192, 108)
@@ -212,7 +223,7 @@ def test(work, pairing, clip):
     assert (data / "youtube.key").read_text() == FAKE_KEY
     keyfile.unlink()
     drive("YouTube search, artwork, link saving and pagination",
-          "select; select; select; play; wait 600; shot 14-search; select; wait 500; shot 15-link; "
+          "select; select; " + TYPE_A + "wait 600; shot 14-search; select; wait 500; shot 15-link; "
           "select; select; wheel 1; select; wait 500")
     assert json.loads((data / "links.json").read_text()) == ["Example0001"]
     assert SEARCH_CALLS[-1][1]["pageToken"] == ["abc+/="]
@@ -224,6 +235,29 @@ def test(work, pairing, clip):
     assert not (data / "youtube.key").read_bytes()
     assert json.loads(settings.read_text()) == pairing and len(CALLS) == requests
     print("YouTube search contract tests passed using fixture responses")
+    drive("light theme", "wheel 3; select; wheel 6; select; shot 18-light; back; wheel 1; select; shot 19-light-keys")
+    assert json.loads(settings.read_text())["light_theme"]
+    drive("restore theme", "wheel 3; select; wheel 6; select")
+    assert json.loads(settings.read_text()) == pairing
+    catalog = work / "server/catalog.json"
+    rows = json.loads(catalog.read_text())
+    for i in range(26):
+        rows[f'page{i:07d}'] = dict(rows[VID], title=f"Page item {i}")
+    catalog.write_text(json.dumps(rows))
+    drive("catalog pages", "select; wheel 1; select; " + TYPE_A +
+          "wait 650; wheel 24; select; wait 650; shot 20-page; wheel 3; select; wait 650")
+    assert CALLS[-3:] == [("GET", "/y2tube/search", 200)] * 3
+    rows[VID]["duration"] = 21600
+    catalog.write_text(json.dumps(rows))
+    # A valid top-level ISO BMFF free-space box exercises large transfers without a big fixture.
+    with clip.open("ab") as f:
+        f.write((65 << 20).to_bytes(4, "big") + b"free")
+        f.truncate(f.tell() + (65 << 20) - 8)
+    drive("over 64 MiB, six-hour metadata, one interrupted part", SEARCH + "; select; wait 13500; shot 21-large")
+    assert PARTS == [0, 1, 2, 2, 3, 4, 5, 6, 7, 8], PARTS
+    assert saved.read_bytes() == clip.read_bytes()
+    assert not list(videos.glob("*.part"))
+    assert json.loads(meta.read_text())["video"]["duration"] == 21600
 
 
 if __name__ == "__main__":
