@@ -2,6 +2,10 @@
 
 Y2Tube brings an authorized video catalog and temporary offline playback to the Innioasis Y2 running Y2Linux and Y2Reborn.
 
-The self-hosted API serves a private catalog, queues bounded downloads, and removes expired server copies. A source integration targets a specific Reborn revision so the app can reuse the player and click-wheel interface. The Y2Linux developer documentation describes the current platform interfaces and the preliminary SDK. [Y2Linux developer guide](https://github.com/SchulzCode/Y2Linux/blob/main/docs/developer/README.md)
+This branch is a standalone, sideloadable app built with the [Y2Linux SDK](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/developer/APP-GUIDE.md) for Beta 9.3.80 or newer. Reborn and Y2Linux stay unchanged.
 
-The implementation branch includes source, deployment and build instructions, and test results.
+- **Search → Search YouTube** uses your own YouTube Data API v3 key for public video discovery and link bookmarks.
+- **Search → Search catalog** finds authorized videos on your private server. Select a result to download, or press Next to queue it.
+- **Saved videos** plays offline MP4s inside Y2Tube. Turn off **Delete after playback** in Settings to keep them.
+
+See [installation, keys, playback and builds](docs/DEVICE.md), [self-hosting and catalog management](docs/HOSTING.md), [API](docs/API.md) and [testing](docs/VALIDATION.md).

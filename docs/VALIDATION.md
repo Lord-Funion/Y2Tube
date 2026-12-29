@@ -1,0 +1,27 @@
+# Validation
+
+## Original deployment checks
+
+`https://api.lordfunion.dev/y2tube/version` returned HTTP 200 with API v1 using the normal certificate trust store. The plaintext request returned 403. The main site's HTTPS root returned 200 after subdomain creation. cPanel listed the API hostname as AutoSSL Domain Validated. The private worker entry was present in cron and the command completed successfully when run from the hosting shell.
+
+The authenticated health endpoint reported Python 3.11.18, SQLite 3.54.1, Deno 2.9.8, yt-dlp 2026.11.23 and yt-dlp-ejs 0.8.0 through PHP web execution. A missing bearer returned 401 and a malformed video ID returned 400. Search, metadata and thumbnail requests resolved the creator-supplied authorized video. Eight simultaneous searches returned 200.
+
+The server's status API showed the job's queued, running and ready states. PHP sent all 8,998,072 bytes. FFprobe identified the file as a 130.403-second H.264/AAC MP4 at 640 × 360. The DELETE request removed the ready cache file. A separate job moved from running to cancelling to cancelled, and its file endpoint returned 409. The downloaded video and deployment credentials are excluded from source control.
+
+## Standalone app
+
+The [1.1.0 build and simulator run](https://github.com/Lord-Funion/Y2Tube/actions/runs/52539290106) covers the ARMv7 package, PHP lint, seven backend tests and the SDK's headless simulator. The simulator runs with AddressSanitizer and UndefinedBehaviorSanitizer. Reproduce on Ubuntu 24.04 with the [build dependencies](DEVICE.md), PHP CLI, openssl and ffmpeg.
+
+```sh
+php -l backend/public/index.php
+python3 -m unittest discover -s backend/tests -v
+python3 tools/build.py pack
+Y2TUBE_SIM_TEST=1 python3 tools/build.py sim --shots app/build/shots
+python3 tests/simulator.py
+```
+
+The backend tests cover catalog admission, malformed inputs, limits under concurrent enqueue, per-token ownership, cancellation, interrupted transfers, cache expiration and format selection. The simulator contacts a disposable copy of the actual PHP and Python backend over loopback HTTPS. It uses a generated 640 × 360 H.264 clip with silent AAC audio. The suite checks pairing, direct ID lookup, catalog search, thumbnail decoding, preparation cancellation, early connection closure, queue transfers, byte equality, offline playback, pause, wake, stop, retention, automatic deletion and manual deletion.
+
+YouTube tests use sample metadata, a temporary test key and the same loopback TLS certificate. They verify the search parameters, separate credential headers, pagination, thumbnail display, saved IDs, key import and removal. The test origin is compiled out of the ARM executable. Live Google search and actual device playback need separate confirmation.
+
+The host simulator has a silent audio sink. It cannot measure the player's speaker output, frame rate, battery use or controls. Copying an installer to the player and checking its contents does not confirm installation or on-device execution.
