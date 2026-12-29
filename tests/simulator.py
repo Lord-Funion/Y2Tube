@@ -36,6 +36,7 @@ FAKE_KEY = secrets.token_urlsafe(30)
 class TLS(BaseHTTPRequestHandler):
     """Terminate HTTPS for a disposable loopback-only PHP development server."""
     fail_transfer = False
+    legacy = False
 
     def forward(self):
         request = urlsplit(self.path)
@@ -71,6 +72,9 @@ class TLS(BaseHTTPRequestHandler):
         if request.path in ("/y2tube/channels", "/y2tube/uploads"):
             assert "Authorization" in self.headers
             BROWSE.append((request.path, parse_qs(request.query)))
+            if self.legacy:
+                self.send_error(404)
+                return
         conn = http.client.HTTPConnection("127.0.0.1", self.server.php, timeout=6)
         headers = {name: self.headers[name] for name in ("Authorization", "Content-Type") if name in self.headers}
         try:
@@ -252,7 +256,9 @@ def test(work, pairing, clip):
         items = {f"v{index}{i:09d}": [titles[i % 4], 509 + 1367 * (i % 8)]
                  for i in range([1284, 34, 91][index])}
         (work / "server/state" / f"uploads-{cid}.json").write_text(json.dumps(items))
-    config.write_text(json.dumps(dict(json.loads(original), youtube_enabled=True, youtube_channels=creators)))
+    aliases = {f"channel{n}": cid for n, cid in enumerate(creators)}
+    config.write_text(json.dumps(dict(json.loads(original), youtube_enabled=True,
+                                      youtube_channels=creators, youtube_aliases=aliases)))
     drive("browse and browse back", "select; wait 650; shot 23-channels; wheel 1; select; wait 1150; "
           "shot 24-uploads; next; wait 750; wheel 1; select; wait 500; shot 25-details; "
           "next; select; back; shot 26-return; select; wait 650; shot 27-resumed; "
@@ -271,6 +277,17 @@ def test(work, pairing, clip):
     assert json.loads(settings.read_text())["light_theme"]
     drive("light channel view", "shot 30-home-light; select; wait 650; wheel 2; shot 31-light; "
           "select; wait 1100; shot 32-uploads-light")
+    TLS.legacy = True
+    (work / "assets").mkdir()
+    shortcuts = [dict(id=cid, name=creators[cid], alias=alias, count=count)
+                 for (alias, cid), count in zip(aliases.items(), [1284, 31, 91])]
+    (work / "assets/channels.json").write_text(json.dumps(dict(api_url=pairing["api_url"],
+                                                               channels=shortcuts)))
+    drive("paired 1.2 server shortcuts", "select; wait 1600; wheel 2; shot 33-shortcuts; "
+          "select; wait 1100; shot 34-uploads; back")
+    assert (work / "31-light.ppm").read_bytes() == (work / "33-shortcuts.ppm").read_bytes()
+    assert (work / "32-uploads-light.ppm").read_bytes() == (work / "34-uploads.ppm").read_bytes()
+    TLS.legacy = False
     config.write_text(original)
     drive("restore theme", "wheel 5; select; wheel 6; select")
     assert json.loads(settings.read_text()) == pairing

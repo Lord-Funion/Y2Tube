@@ -48,6 +48,7 @@ struct Page {
 struct Channel {
     std::string id, name;
     int count;
+    std::string alias; // Set only for operator-supplied shortcuts on 1.2 servers.
 };
 
 struct Uploads {
@@ -99,6 +100,7 @@ public:
     std::string thumbnail(const std::string &id, const Progress &) const;
     void download(const Video &, int height, Shelf &, const Status &, const bool &ending) const;
 private:
+    std::vector<Channel> shortcuts(const Progress &) const;
     Json json(const std::string &path, const char *method, const std::string &body,
               const Progress &) const;
 };

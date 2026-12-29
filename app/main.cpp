@@ -455,6 +455,33 @@ private:
         }
     }
 
+    void channel_details(const Video &v, const Picture &thumb, const char *duration, bool saved) {
+        box(0, 0, 480, 360, night);
+        line(21, 11, clip(v.channel, 420, Y2_SMALL), accent, Y2_SMALL);
+        auto title = v.title;
+        const auto font = y2_text_width(title.c_str(), Y2_NORMAL) > 810 ? Y2_SMALL : Y2_NORMAL;
+        int lines = font == Y2_NORMAL ? 2 : 3;
+        for (int row = 0; row < lines && !title.empty(); ++row) {
+            auto fits = y2_text_fit(title.c_str(), 440, font);
+            line(20, 39 + y2_line_height(font) * row,
+                 row + 1 == lines ? clip(title, 440, font) : title.substr(0, fits), ink, font);
+            title.erase(0, fits);
+            if (!title.empty() && title[0] == ' ') title.erase(0, 1);
+        }
+        if (thumb.pixels.empty()) rounded(p, 20, 114, 192, 108, 10, card);
+        else y2_image(p, 20, 114, thumb.width, thumb.height, thumb.pixels.data());
+        line(235, 136, duration, ink, Y2_SMALL);
+        line(235, 169, saved ? "Saved on this Y2" : "256 MiB limit", dim, Y2_SMALL);
+        rounded(p, 15, 239, 450, 51, 14, active);
+        browse::icon(p, saved ? 2 : 3, 43, 264, accent);
+        line(69, 264 - y2_line_height(Y2_NORMAL) / 2, saved ? "Play saved video" : "Download video", ink);
+        box(20, 313, 440, 1, active);
+        line(20, 324, saved ? "Select   Play" : "Select   Download", dim, Y2_SMALL);
+        const char *hint = saved ? "Back   Videos" : "Next   Add to queue";
+        line(460 - y2_text_width(hint, Y2_SMALL), 324, hint, dim, Y2_SMALL);
+        y2_present(p);
+    }
+
     void details(const Video &v, bool channel_view = false) {
         Picture thumb;
         if (v.thumbnail && !channel_view) {
@@ -479,7 +506,9 @@ private:
                     draw = true;
                 }
             }
-            if (draw && y2_lit(p)) {
+            if (draw && y2_lit(p) && channel_view) {
+                channel_details(v, thumb, duration, saved);
+            } else if (draw && y2_lit(p)) {
                 header();
                 const int left = thumb.pixels.empty() ? 22 : 225;
                 if (!thumb.pixels.empty()) y2_image(p, 20, 79, thumb.width, thumb.height, thumb.pixels.data());

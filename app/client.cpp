@@ -540,11 +540,50 @@ static bool channel_id(const std::string &id) {
     return id.size() == 24 && id.compare(0, 2, "UC") == 0 && std::all_of(id.begin(), id.end(), ascii_id);
 }
 
+std::vector<Channel> Client::shortcuts(const Progress &progress) const {
+    // A privately packaged list can point at existing server-side aliases. It cannot
+    // supply media, credentials, or permissions. Never send aliases to another origin.
+    const fs::path path = "assets/channels.json";
+    if (!fs::is_regular_file(path)) throw std::runtime_error("Update the catalog server to browse channels.");
+    auto file = Json::parse(bounded_read(path, 16384));
+    const auto &items = file.at("channels");
+    if (file.at("api_url") != settings.api || !items.is_array() || items.size() > 16)
+        throw std::runtime_error("This channel list belongs to a different server.");
+    std::vector<Channel> result;
+    for (const auto &row : items) {
+        Channel channel{row.at("id").get<std::string>(), human_text(row, "name", 480),
+                        row.at("count").get<int>(), human_text(row, "alias", 32)};
+        if (!channel_id(channel.id) || channel.count < 1 || channel.count > 10000 ||
+            !std::all_of(channel.alias.begin(), channel.alias.end(), ascii_id))
+            throw std::runtime_error("Invalid channel shortcut");
+        // Check the last known page against the live catalog. A removed alias must
+        // never turn into a cross-channel text search in the browser.
+        int offset = (channel.count - 1) / 24 * 24;
+        for (int tries = 0; tries < 3; ++tries) {
+            bool more = false;
+            auto videos = search(channel.alias, offset, more, progress);
+            if (videos.empty() && offset) { offset = 0; continue; }
+            if (videos.empty() || std::any_of(videos.begin(), videos.end(),
+                [&](const Video &v) { return v.channel != channel.name; })) break;
+            channel.count = offset + static_cast<int>(videos.size()) + int(more);
+            if (more && tries < 2) { offset += 24; continue; }
+            result.push_back(channel);
+            break;
+        }
+    }
+    return result;
+}
+
 std::vector<Channel> Client::channels(const Progress &progress) const {
     std::vector<Channel> result;
     int total;
     do {
-        auto page = json("/channels?offset=" + std::to_string(result.size()), "GET", "", progress);
+        Transfer response{max_json, 0, nullptr, {}, progress};
+        long code = request(settings, "/channels?offset=" + std::to_string(result.size()),
+                            "GET", "", response);
+        if (code == 404 && result.empty()) return shortcuts(progress);
+        if (code != 200) throw std::runtime_error(http_error(code));
+        auto page = Json::parse(response.body);
         const auto &items = page.at("items");
         total = page.at("total").get<int>();
         if (!items.is_array() || items.size() > 48 || total < 0 || total > 2048 ||
@@ -552,7 +591,7 @@ std::vector<Channel> Client::channels(const Progress &progress) const {
             throw std::runtime_error("Invalid channel directory");
         for (const auto &item : items) {
             Channel entry{item.at("id").get<std::string>(), human_text(item, "name", 480),
-                          item.at("count").get<int>()};
+                          item.at("count").get<int>(), {}};
             if (!channel_id(entry.id) || entry.count < 1 || entry.count > 10000)
                 throw std::runtime_error("Invalid channel");
             result.push_back(std::move(entry));
@@ -564,6 +603,14 @@ std::vector<Channel> Client::channels(const Progress &progress) const {
 Uploads Client::uploads(const Channel &channel, int offset, const Progress &progress) const {
     if (!channel_id(channel.id) || offset < 0 || offset > 10000)
         throw std::runtime_error("Invalid channel page");
+    if (!channel.alias.empty()) {
+        bool more = false;
+        auto videos = search(channel.alias, offset, more, progress);
+        for (const auto &v : videos)
+            if (v.channel != channel.name) throw std::runtime_error("This channel is no longer available.");
+        int end = offset + static_cast<int>(videos.size());
+        return {offset, more ? std::max(channel.count, end + 1) : end, std::move(videos)};
+    }
     const auto data = json("/uploads?channel=" + channel.id + "&offset=" + std::to_string(offset),
                            "GET", "", progress);
     const auto &items = data.at("items");
