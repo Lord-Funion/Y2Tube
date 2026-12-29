@@ -1,0 +1,59 @@
+name: Y2Tube CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: php -l backend/public/index.php
+      - run: python3 -m unittest discover -s backend/tests -v
+  sdk:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [arm, host]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Linux
+          ref: 4c38d0622a469f9946e24dee9ccb54312744f25e
+          path: Y2Linux
+          sparse-checkout: sdk
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev g++-arm-linux-gnueabihf libasound2-dev ffmpeg
+      - uses: actions/cache@v4
+        with:
+          path: .deps/${{ matrix.target }}
+          key: codec-${{ matrix.target }}-${{ hashFiles('tools/build.py') }}
+      - if: matrix.target == 'arm'
+        run: |
+          python3 tools/build.py pack
+          arm-linux-gnueabihf-readelf -d -A app/build/y2tube/y2tube
+          cd app/build
+          sha256sum *.zip > SHA256SUMS
+      - if: matrix.target == 'arm'
+        uses: actions/upload-artifact@v4
+        with:
+          name: y2tube-app
+          path: |
+            app/build/*.zip
+            app/build/SHA256SUMS
+      - if: matrix.target == 'arm'
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-source
+          path: .deps/*.tar.xz
+          include-hidden-files: true
+      - if: matrix.target == 'host'
+        run: python3 tools/build.py sim --shots app/build/shots
+      - if: always() && matrix.target == 'host'
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator
+          path: app/build/shots

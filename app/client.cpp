@@ -1,0 +1,474 @@
+#include "client.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <curl/curl.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+namespace tube {
+namespace {
+constexpr size_t max_json = 128u << 10;
+constexpr size_t max_picture = 256u << 10;
+constexpr size_t max_items = 128;
+
+bool ascii_id(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+           (c >= 'a' && c <= 'z') || c == '-' || c == '_';
+}
+
+bool bare_id(const std::string &value) {
+    return value.size() == 11 && std::all_of(value.begin(), value.end(), ascii_id);
+}
+
+bool valid_height(int height) { return height == 240 || height == 360 || height == 480; }
+
+std::string human_text(const Json &j, const char *key, size_t limit) {
+    auto value = j.at(key).get<std::string>();
+    if (value.empty() || value.size() > limit) throw std::runtime_error("Invalid catalog text");
+    for (char &c : value) if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' ';
+    return value;
+}
+
+Video parse_video(const Json &j) {
+    Video v{j.at("id").get<std::string>(), human_text(j, "title", 720),
+            human_text(j, "channel", 480), j.at("duration").get<int>(),
+            j.at("thumbnail").get<bool>(), j.at("qualities").get<std::vector<int>>()};
+    if (!bare_id(v.id) || v.duration <= 0 || v.duration > 21600 || v.qualities.empty() ||
+        v.qualities.size() > 3 || !std::all_of(v.qualities.begin(), v.qualities.end(), valid_height))
+        throw std::runtime_error("Invalid video metadata");
+    return v;
+}
+
+Settings parse_settings(const std::string &raw, Settings settings, bool require_token) {
+    const auto j = Json::parse(raw);
+    settings.api = j.value("api_url", settings.api);
+    // Never carry a credential over to a server named in an incomplete pairing file.
+    settings.token = j.value("token", std::string{});
+    settings.quality = j.value("quality", settings.quality);
+    settings.cleanup = j.value("delete_after_playback", settings.cleanup);
+    if (!valid_server(settings.api) || !valid_height(settings.quality) ||
+        ((require_token || !settings.token.empty()) && !valid_token(settings.token)))
+        throw std::runtime_error("Invalid server, pairing token, or resolution");
+    return settings;
+}
+
+std::string bounded_read(const fs::path &path, size_t limit) {
+    std::ifstream input(path, std::ios::binary);
+    std::string output(limit + 1, '\0');
+    input.read(output.data(), static_cast<std::streamsize>(output.size()));
+    if (input.bad() || !input.is_open() || static_cast<size_t>(input.gcount()) > limit)
+        throw std::runtime_error("Could not read saved metadata");
+    output.resize(static_cast<size_t>(input.gcount()));
+    return output;
+}
+
+struct Curl {
+    void *library = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
+    template<typename T> T symbol(const char *name) const {
+        auto ptr = library ? reinterpret_cast<T>(dlsym(library, name)) : nullptr;
+        if (!ptr) throw std::runtime_error("The HTTPS library is unavailable");
+        return ptr;
+    }
+    ~Curl() { if (library) dlclose(library); }
+};
+
+struct Transfer {
+    size_t limit, size = 0;
+    FILE *file;
+    std::string body;
+    const Progress &report;
+    bool cancelled = false;
+};
+
+size_t receive(char *data, size_t size, size_t count, void *opaque) {
+    auto &t = *static_cast<Transfer *>(opaque);
+    if (size && count > (t.limit - t.size) / size) return 0;
+    const size_t bytes = size * count;
+    if (t.file) {
+        if (fwrite(data, 1, bytes, t.file) != bytes) return 0;
+    } else {
+        try { t.body.append(data, bytes); } catch (...) { return 0; }
+    }
+    t.size += bytes;
+    return bytes;
+}
+
+int progress(void *opaque, curl_off_t total, curl_off_t done, curl_off_t, curl_off_t) {
+    auto &t = *static_cast<Transfer *>(opaque);
+    try {
+        t.cancelled = !t.report(std::max<curl_off_t>(0, done), std::max<curl_off_t>(0, total));
+    } catch (...) { t.cancelled = true; }
+    return t.cancelled ? 1 : 0;
+}
+
+long request(const Settings &settings, const std::string &path, const char *method,
+             const std::string &body, Transfer &transfer, long timeout = 12L) {
+    if (!valid_server(settings.api) || !valid_token(settings.token))
+        throw std::runtime_error("Pair Y2Tube to your catalog in Settings");
+    static const Curl curl;
+    const auto init = curl.symbol<decltype(&curl_easy_init)>("curl_easy_init");
+    const auto cleanup = curl.symbol<decltype(&curl_easy_cleanup)>("curl_easy_cleanup");
+    const auto set = curl.symbol<decltype(&curl_easy_setopt)>("curl_easy_setopt");
+    const auto run = curl.symbol<decltype(&curl_easy_perform)>("curl_easy_perform");
+    const auto info = curl.symbol<decltype(&curl_easy_getinfo)>("curl_easy_getinfo");
+    const auto append = curl.symbol<decltype(&curl_slist_append)>("curl_slist_append");
+    const auto free_headers = curl.symbol<decltype(&curl_slist_free_all)>("curl_slist_free_all");
+    std::unique_ptr<CURL, decltype(cleanup)> handle(init(), cleanup);
+    if (!handle) throw std::runtime_error("Could not open an HTTPS request");
+    const auto auth = "Authorization: Bearer " + settings.token;
+    std::unique_ptr<curl_slist, decltype(free_headers)> headers(append(nullptr, auth.c_str()), free_headers);
+    if (!headers || !append(headers.get(), "Content-Type: application/json"))
+        throw std::runtime_error("Could not create request headers");
+    CURL *h = handle.get();
+    const auto url = settings.api + path;
+    auto option = [&](CURLoption name, auto value) {
+        if (set(h, name, value) != CURLE_OK) throw std::runtime_error("HTTPS option unavailable");
+    };
+    option(CURLOPT_URL, url.c_str());
+    option(CURLOPT_PROTOCOLS_STR, "https");
+    option(CURLOPT_FOLLOWLOCATION, 0L);
+    option(CURLOPT_PROXY, "");
+    option(CURLOPT_SSL_VERIFYPEER, 1L);
+    option(CURLOPT_SSL_VERIFYHOST, 2L);
+    option(CURLOPT_NOSIGNAL, 1L);
+    option(CURLOPT_TIMEOUT, timeout);
+    option(CURLOPT_CONNECTTIMEOUT, 6L);
+    option(CURLOPT_LOW_SPEED_TIME, 12L);
+    option(CURLOPT_LOW_SPEED_LIMIT, 1L);
+    option(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(transfer.limit));
+    option(CURLOPT_USERAGENT, "Y2Tube/1.0");
+    option(CURLOPT_HTTPHEADER, headers.get());
+    option(CURLOPT_CUSTOMREQUEST, method);
+    option(CURLOPT_WRITEFUNCTION, receive);
+    option(CURLOPT_WRITEDATA, &transfer);
+    option(CURLOPT_NOPROGRESS, 0L);
+    option(CURLOPT_XFERINFOFUNCTION, progress);
+    option(CURLOPT_XFERINFODATA, &transfer);
+    if (!body.empty()) {
+        option(CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+        option(CURLOPT_POSTFIELDS, body.c_str());
+    }
+    long code = 0;
+    if (run(h) != CURLE_OK || info(h, CURLINFO_RESPONSE_CODE, &code) != CURLE_OK)
+        throw std::runtime_error(transfer.cancelled ? "Cancelled" : "Transfer failed. Check Wi-Fi, the server and the device clock");
+    return code;
+}
+
+const char *http_error(long status) {
+    switch (status) {
+    case 401: case 403: return "Pairing was refused. Check your server and token";
+    case 404: return "The video or download was not found in your catalog";
+    case 429: return "The server is busy. Wait before trying again";
+    case 507: return "The server has no room for this video";
+    default: return "The server did not complete the request";
+    }
+}
+
+bool right_job(const Json &j, const std::string &id, const std::string &key) {
+    return j.at("job") == key && j.at("video") == id && key.size() == 32 &&
+           std::all_of(key.begin(), key.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
+int percent(uint64_t done, uint64_t total) {
+    if (!total) return -1;
+    return static_cast<int>(std::min(done, total) * 100.0 / total);
+}
+
+struct RemoveOnExit {
+    fs::path path;
+    ~RemoveOnExit() { std::error_code ec; fs::remove(path, ec); }
+};
+}
+
+bool valid_server(const std::string &url) {
+    if (url.compare(0, 8, "https://") || url.size() < 16 || url.size() > 270 ||
+        url.compare(url.size() - 7, 7, "/y2tube")) return false;
+    auto host = url.substr(8, url.size() - 15);
+    auto colon = host.find(':');
+    if (colon != std::string::npos) {
+        auto port = host.substr(colon + 1);
+        if (port.empty() || port.size() > 5 ||
+            !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; }) ||
+            std::stoul(port) == 0 || std::stoul(port) > 65535) return false;
+        host.resize(colon);
+    }
+    for (size_t begin = 0; begin < host.size();) {
+        size_t end = host.find('.', begin);
+        if (end == std::string::npos) end = host.size();
+        if (end == begin || end - begin > 63 || host[begin] == '-' || host[end - 1] == '-') return false;
+        for (size_t at = begin; at < end; ++at)
+            if (!ascii_id(host[at]) || host[at] == '_') return false;
+        begin = end + 1;
+    }
+    return !host.empty() && host.size() <= 253 && host.back() != '.';
+}
+
+bool valid_token(const std::string &value) {
+    return value.size() >= 43 && value.size() <= 128 && std::all_of(value.begin(), value.end(), ascii_id);
+}
+
+std::string video_id(const std::string &input) {
+    auto start = input.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return {};
+    auto url = input.substr(start, input.find_last_not_of(" \t\r\n") - start + 1);
+    if (bare_id(url)) return url;
+    if (url.compare(0, 8, "https://") == 0) url.erase(0, 8);
+    else if (url.compare(0, 7, "http://") == 0) url.erase(0, 7);
+    else return {};
+    auto slash = url.find('/');
+    if (slash == std::string::npos) return {};
+    auto host = url.substr(0, slash);
+    auto resource = url.substr(slash + 1);
+    resource = resource.substr(0, resource.find('#'));
+    auto question = resource.find('?');
+    auto path = resource.substr(0, question);
+    if (host == "youtu.be") return bare_id(path) ? path : "";
+    if (host != "youtube.com" && host != "www.youtube.com" && host != "m.youtube.com") return {};
+    if (path.compare(0, 7, "shorts/") == 0) path.erase(0, 7);
+    else if (path.compare(0, 6, "embed/") == 0) path.erase(0, 6);
+    else if (path == "watch" && question != std::string::npos) {
+        for (size_t a = question + 1; a < resource.size();) {
+            auto b = resource.find('&', a);
+            if (resource.compare(a, 2, "v=") == 0) {
+                auto id = resource.substr(a + 2, b == std::string::npos ? b : b - a - 2);
+                return bare_id(id) ? id : "";
+            }
+            if (b == std::string::npos) break;
+            a = b + 1;
+        }
+        return {};
+    } else return {};
+    return bare_id(path) ? path : "";
+}
+
+Settings load_settings(y2_program *p) {
+    size_t size = 0;
+    std::unique_ptr<char, decltype(&free)> data(y2_load(p, "settings.json", &size), free);
+    if (!data) return {};
+    if (size > 4096) throw std::runtime_error("Saved settings are too large");
+    return parse_settings(std::string(data.get(), size), {}, false);
+}
+
+void save_settings(y2_program *p, const Settings &s) {
+    auto data = Json{{"api_url", s.api}, {"token", s.token}, {"quality", s.quality},
+                     {"delete_after_playback", s.cleanup}}.dump();
+    if (y2_save(p, "settings.json", data.data(), data.size()) != 0)
+        throw std::runtime_error("Could not save settings");
+}
+
+Settings read_pairing(y2_program *p, const char *path, const Settings &current) {
+    int fd = y2_open_file(p, path);
+    if (fd < 0) throw std::runtime_error("Put Y2Tube-settings.json in the selected storage");
+    char buffer[4097];
+    size_t used = 0;
+    while (used < sizeof(buffer)) {
+        ssize_t n = read(fd, buffer + used, sizeof(buffer) - used);
+        if (n <= 0) {
+            close(fd);
+            if (n < 0) throw std::runtime_error("Could not read the pairing file");
+            return parse_settings(std::string(buffer, used), current, true);
+        }
+        used += static_cast<size_t>(n);
+    }
+    close(fd);
+    throw std::runtime_error("The pairing file is too large");
+}
+
+Shelf::Shelf(const fs::path &home) : directory(home / "videos") {
+    fs::create_directories(directory);
+    std::error_code ec;
+    fs::remove(staging(), ec);
+    fs::remove(directory / "metadata.part", ec);
+    for (const auto &item : fs::directory_iterator(directory)) {
+        const auto file = item.path();
+        if (file.extension() == ".mp4" && bare_id(file.stem()) &&
+            !fs::exists(directory / (file.stem().string() + ".json")))
+            fs::remove(file, ec);
+    }
+}
+
+fs::path Shelf::film(const std::string &id) const {
+    if (!bare_id(id)) throw std::runtime_error("Invalid saved video ID");
+    return directory / (id + ".mp4");
+}
+
+fs::path Shelf::staging() const { return directory / "download.part"; }
+
+std::vector<Saved> Shelf::items() const {
+    std::vector<Saved> list;
+    for (const auto &item : fs::directory_iterator(directory)) {
+        if (list.size() == max_items) break;
+        if (item.path().extension() != ".json" || !item.is_regular_file()) continue;
+        try {
+            const auto j = Json::parse(bounded_read(item.path(), 4096));
+            auto v = parse_video(j.at("video"));
+            const auto bytes = j.at("bytes").get<uint64_t>();
+            const int height = j.at("height").get<int>();
+            if (v.id == item.path().stem() && height > 0 && height <= 480 && bytes > 0 &&
+                bytes <= file_limit && fs::file_size(film(v.id)) == bytes)
+                list.push_back({std::move(v), bytes, height});
+        } catch (const std::exception &) { /* An incomplete record never becomes selectable. */ }
+    }
+    std::sort(list.begin(), list.end(), [](const Saved &a, const Saved &b) {
+        return a.video.title < b.video.title;
+    });
+    return list;
+}
+
+uint64_t Shelf::used() const {
+    uint64_t total = 0;
+    for (const auto &item : items()) total += item.bytes;
+    return total;
+}
+
+bool Shelf::has(const std::string &id) const {
+    return fs::exists(film(id));
+}
+
+void Shelf::remove(const std::string &id) {
+    fs::remove(film(id));
+    fs::remove(directory / (id + ".json"));
+}
+
+void Shelf::commit(const Saved &s, const fs::path &partial) {
+    auto output = film(s.video.id);
+    if (fs::exists(output)) throw std::runtime_error("This video is already saved");
+    const auto &v = s.video;
+    Json video{{"id", v.id}, {"title", v.title}, {"channel", v.channel}, {"duration", v.duration},
+               {"thumbnail", v.thumbnail}, {"qualities", v.qualities}};
+    const auto stage = directory / "metadata.part";
+    RemoveOnExit clean{stage};
+    const auto raw = Json{{"video", video}, {"bytes", s.bytes}, {"height", s.height}}.dump();
+    std::unique_ptr<FILE, decltype(&fclose)> record(fopen(stage.c_str(), "wb"), fclose);
+    if (!record || fwrite(raw.data(), 1, raw.size(), record.get()) != raw.size() ||
+        fflush(record.get()) != 0 || fsync(fileno(record.get())) != 0)
+        throw std::runtime_error("Could not save video metadata");
+    record.reset();
+    fs::rename(partial, output);
+    try { fs::rename(stage, directory / (v.id + ".json")); }
+    catch (...) { std::error_code ec; fs::remove(output, ec); throw; }
+    int fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY);
+    if (fd >= 0) { fsync(fd); close(fd); }
+}
+
+Json Client::json(const std::string &path, const char *method, const std::string &body,
+                  const Progress &report) const {
+    Transfer answer{max_json, 0, nullptr, {}, report};
+    auto code = request(settings, path, method, body, answer);
+    if (code < 200 || code > 299) throw std::runtime_error(http_error(code));
+    return Json::parse(answer.body);
+}
+
+std::vector<Video> Client::search(const std::string &query, const Progress &report) const {
+    if (query.empty() || query.size() > 120) throw std::runtime_error("Use a search of 1 to 120 bytes");
+    std::string encoded;
+    for (unsigned char c : query) {
+        constexpr auto hex = "0123456789ABCDEF";
+        encoded += '%';
+        encoded += hex[c >> 4];
+        encoded += hex[c & 15];
+    }
+    auto data = json("/search?q=" + encoded, "GET", "", report).at("items");
+    if (!data.is_array() || data.size() > 24) throw std::runtime_error("Invalid catalog response");
+    std::vector<Video> videos;
+    for (const auto &item : data) videos.push_back(parse_video(item));
+    return videos;
+}
+
+Video Client::info(const std::string &id, const Progress &report) const {
+    if (!bare_id(id)) throw std::runtime_error("Enter a YouTube URL or an 11-character video ID");
+    auto video = parse_video(json("/info?id=" + id, "GET", "", report));
+    if (video.id != id) throw std::runtime_error("The server returned a different video");
+    return video;
+}
+
+std::string Client::thumbnail(const std::string &id, const Progress &report) const {
+    if (!bare_id(id)) return {};
+    Transfer answer{max_picture, 0, nullptr, {}, report};
+    if (request(settings, "/thumbnail?id=" + id, "GET", "", answer, 6L) != 200) return {};
+    return answer.body;
+}
+
+void Client::download(const Video &video, int height, Shelf &shelf, const Status &status,
+                      const bool &ending) const {
+    if (shelf.has(video.id)) throw std::runtime_error("This video is already saved");
+    if (shelf.items().size() >= max_items) throw std::runtime_error("Delete a saved video first");
+    auto partial = shelf.staging();
+    RemoveOnExit cleanup{partial};
+    struct statvfs space{};
+    if (statvfs(partial.parent_path().c_str(), &space) < 0)
+        throw std::runtime_error("Could not check available storage");
+    const uint64_t free = uint64_t(space.f_frsize) * space.f_bavail;
+    constexpr uint64_t reserve = 48u << 20;
+    const auto remaining = shelf_limit - std::min(shelf_limit, shelf.used());
+    const uint64_t room = std::min({file_limit, remaining, free > reserve ? free - reserve : 0});
+    if (room < 12) throw std::runtime_error("Y2Tube storage is full");
+    const auto live = [&](uint64_t, uint64_t) { return status("Contacting server", -1, 0); };
+    auto j = json("/download", "POST", Json{{"id", video.id}, {"quality", height}}.dump(), live);
+    const auto key = j.at("job").get<std::string>();
+    if (!right_job(j, video.id, key)) throw std::runtime_error("Invalid download job");
+    auto clear = [&] {
+        if (ending) return;
+        try {
+            const Progress brief = [&](uint64_t, uint64_t) { return status("Closing server job", -1, 0); };
+            Transfer response{max_json, 0, nullptr, {}, brief};
+            request(settings, "/file?job=" + key, "DELETE", "", response, 3L);
+        } catch (const std::exception &) { /* The server also expires abandoned jobs. */ }
+    };
+    try {
+        unsigned attempts = 0;
+        while (right_job(j, video.id, key) && (j.at("state") == "queued" || j.at("state") == "running")) {
+            if (++attempts > 360) throw std::runtime_error("Server preparation timed out");
+            const auto whole = j.find("total");
+            int part = whole != j.end() && whole->is_number_unsigned()
+                ? percent(j.value("bytes", uint64_t(0)), whole->get<uint64_t>()) : -1;
+            if (!status("Preparing video", part, 2000)) throw std::runtime_error("Cancelled");
+            j = json("/status?job=" + key, "GET", "", live);
+        }
+        if (!right_job(j, video.id, key) || j.at("state") != "ready")
+            throw std::runtime_error("The server could not prepare this video");
+        const uint64_t bytes = j.at("bytes").get<uint64_t>();
+        const int actual_height = j.at("height").get<int>();
+        if (!bytes || bytes > room || actual_height < 1 || actual_height > height)
+            throw std::runtime_error("Video exceeds the requested resolution or available storage");
+        std::unique_ptr<FILE, decltype(&fclose)> output(fopen(partial.c_str(), "w+b"), fclose);
+        if (!output) throw std::runtime_error("Could not open temporary storage");
+        const Progress update = [&](uint64_t done, uint64_t) {
+            return status("Saving video", percent(done, bytes), 0);
+        };
+        Transfer transfer{static_cast<size_t>(bytes), 0, output.get(), {}, update};
+        if (request(settings, "/file?job=" + key, "GET", "", transfer, 180L) != 200 ||
+            transfer.size != bytes || fflush(output.get()) != 0 || fseek(output.get(), 0, SEEK_SET) != 0)
+            throw std::runtime_error("The file transfer was incomplete");
+        char header[8];
+        if (fread(header, 1, sizeof(header), output.get()) != sizeof(header) ||
+            memcmp(header + 4, "ftyp", 4) != 0 || fsync(fileno(output.get())) != 0)
+            throw std::runtime_error("The transfer did not contain a usable MP4");
+        output.reset();
+        shelf.commit({video, bytes, actual_height}, partial);
+    } catch (...) { clear(); throw; }
+    clear();
+}
+
+int quality_for(const Video &v, int preferred) {
+    int picked = 0;
+    for (int height : v.qualities) if (height <= preferred && height > picked) picked = height;
+    return picked ? picked : *std::min_element(v.qualities.begin(), v.qualities.end());
+}
+
+std::string size_label(uint64_t bytes) {
+    char display[40];
+    std::snprintf(display, sizeof(display), "%.1f MB", bytes / 1048576.0);
+    return display;
+}
+}

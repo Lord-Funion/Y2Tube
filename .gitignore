@@ -8,3 +8,8 @@ __pycache__/
 /native/target/
 *.mp4
 *.part
+/app/build/
+/.deps/
+/Y2Linux/
+Y2Tube-settings.json
+/app/LICENSE*

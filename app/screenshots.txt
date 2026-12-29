@@ -1,0 +1,12 @@
+wait 250
+shot 01-home
+wheel 3
+select
+wait 150
+shot 02-settings
+back
+wheel -2
+select
+wait 150
+shot 03-saved
+end
