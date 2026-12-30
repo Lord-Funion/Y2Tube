@@ -8,6 +8,32 @@ Use Y2Linux with program interface 2, Beta 9.3.80 or newer. The build uses [Beta
 2. Disconnect USB. In **Home → Apps**, choose the Y2Tube entry on storage. Check the version and choose **Install** or **Update**. Update preserves settings and app data. Remove erases them. Get Apps is the separate store.
 3. Choose the installed Y2Tube entry and select **Open**. If Apps is hidden, check **Settings → Library → Home Menu**. See the [player guide](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/APPS.md).
 
+## Media servers
+
+From **Media servers**, choose **Plex** or **Jellyfin**. You can use both without configuring a YouTube key or a Y2Tube catalog. Each service remembers one account and server. Sign-ins are stored in the app's private data. The server's own account permissions still apply.
+
+### Plex
+
+1. Choose **Plex**. On a phone or computer signed in to Plex, open [plex.tv/link](https://plex.tv/link) and enter the four characters shown on your Y2.
+2. Choose your server from the list and select **Browse libraries**. The app tries secure local connections first. A server must advertise a reachable HTTPS address. If your server address changes, use **Change server or account** to discover it again.
+3. Choose a movie or open a show, season and episode. Select downloads the file. Next adds it to the queue.
+
+Plex uses the [device PIN and resource discovery flow](https://developer.plex.tv/pms/). The account token is used for discovery. Y2Tube stores the selected server token locally. It requests a download from the server and respects download restrictions. Put a compatible single-part MP4 version in Plex if a title only has larger or unsupported versions. Y2Tube can select an existing compatible version, including a separate smaller rendition. It does not invoke the Plex transcoder.
+
+### Jellyfin
+
+1. Enable [Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/) on your server. Choose **Jellyfin**, enter its address, including any base path, and choose **Done**. To prefill the keyboard, put just the address in `Y2Tube-jellyfin.txt` at the top of Internal Storage. This file needs no password or key.
+2. Use HTTPS with a trusted certificate. For a server on a trusted home network, a private IPv4 address such as `http://192.168.1.20:8096` also works after a warning. HTTP exposes the session token and video to anyone who can observe the connection.
+3. In a signed-in Jellyfin client, go to **Profile → Quick Connect**, enter the displayed code and authorize it. On the Y2 select **Browse libraries**. Use Select to download or Next to queue.
+
+For an eligible video, the app prefers an original MP4. It can request server conversion when the original exceeds the chosen size or resolution or needs a different codec. This requires server-side transcoding and permission to download. The app checks both media tracks and their length against the source before adding a file to the library.
+
+### Offline storage and accounts
+
+All sources share the 256 MiB per video, six-hour, 512 MiB library and 128-video limits. Use H.264 with AAC mono or stereo, up to 854 × 480. Keep the app open during transfers. **Back** cancels a transfer. **Saved videos** works offline. Turn off **Settings → Delete after playback** to retain videos after they finish.
+
+Use **Change server or account** to reconnect. **Forget account** clears the local login and that service's queued transfers. It leaves saved videos intact. Revoke the device from your server or account separately if needed. The app never sends Jellyfin or Plex tokens to the paired Y2Tube server.
+
 ## Browse channels
 
 Open **Channels** from the first line of the home screen. The list comes from the paired catalog, so you can browse without a public YouTube search key. Counts reflect indexed videos. File size, permission and format checks still apply at download time.
@@ -60,6 +86,8 @@ See [YouTube terms](https://www.youtube.com/t/terms), [Google privacy policy](ht
 
 ## Private catalog and playback
 
+Version 1.5 requires `api_url` and `token` together. The app starts with no default destination. An incomplete import leaves a working pairing unchanged. Check the address of any pairing previously imported on 1.4. If a token was paired with the wrong server, replace it at the issuing server and import a complete pairing file.
+
 Place a private `Y2Tube-settings.json` in the root of Internal Storage or the SD card. Import it from **Settings → Pairing file from Internal Storage** or **Pairing file from SD card**. Remove this setup file from shared storage after pairing. Its token is separate from the Google key. If you run the catalog, see [hosting](HOSTING.md) for token issuance and permitted entries.
 
 ```json
@@ -71,7 +99,7 @@ Place a private `Y2Tube-settings.json` in the root of Internal Storage or the SD
 }
 ```
 
-Use **Search → Search catalog** or **Open catalog link** to find a specific video by title, ID or URL. Direct links only identify an entry already authorized by the server. On the details screen Select starts a transfer and Next queues one. The eight-entry queue lasts until exit. Keep the app open. Back cancels. The app checks available storage and server size before streaming to a temporary file. Large transfers retry interrupted 8 MiB parts twice. Cancelling or leaving the app discards unfinished files. **More results** and **Previous page** move through 24 catalog entries at a time. When the server has a channel alias configured, type the alias alone or add words from the title.
+Use **Search → Search catalog** or **Search → Open catalog link** to find a specific video by title, ID or URL. Direct links only identify an entry already authorized by the server. On the details screen Select starts a transfer and Next queues one. The eight-entry queue lasts until exit. Keep the app open. Back cancels. The app checks available storage and server size before streaming to a temporary file. Large transfers retry interrupted 8 MiB parts twice. Cancelling or leaving the app discards unfinished files. **More results** and **Previous page** move through 24 catalog entries at a time. When the server has a channel alias configured, type the alias alone or add words from the title.
 
 The library can hold up to 128 videos or 512 MiB, subject to available space. Y2Tube reserves 64 MiB for the device. Each video must be six hours or shorter and available as a compatible MP4 no larger than 256 MiB. Select a preferred 240p, 360p or 480p cap in Settings.
 

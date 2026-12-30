@@ -10,6 +10,12 @@ The server's status API showed the job's queued, running and ready states. PHP s
 
 ## Standalone app
 
+The [1.5.0 CI run](https://github.com/Lord-Funion/Y2Tube/actions/runs/52770575420) builds the ARM player and a separate sanitized host executable. The host imports incomplete, malformed and duplicate-key pairing files before and after a valid pairing. Checks ensure rejected imports issue no requests and leave the existing pairing intact.
+
+The service tests use generated, silent test clips. The loopback HTTPS fixtures exercise Jellyfin Quick Connect and Plex PIN approval, discovery, credential isolation, local account removal, libraries, seasons, episodes, pagination, queueing, disk persistence and offline playback. They reject a forbidden download, an expired session, an arbitrary Plex part URL, an incomplete file, invalid MP4 content and a conversion shorter than its metadata. The Plex fixtures use generated server and account tokens. They do not exercise a personal Plex account or physical Y2.
+
+For an independent server test, run `python3 tests/jellyfin_e2e.py` after building the test simulator on Linux with Docker available. It starts a temporary Jellyfin 10.11.6 container on loopback, creates a temporary user, authorizes Quick Connect for the simulator, indexes two generated clips and exercises both direct download and on-demand conversion. FFmpeg checks the two saved files. The container is stopped at test exit. The CI runner uses no personal media, tokens or library addresses.
+
 The [1.4.0 build and simulator run](https://github.com/Lord-Funion/Y2Tube/actions/runs/52637219581) covers the ARMv7 package, PHP lint, twelve backend tests and the SDK's headless simulator. The simulator runs with AddressSanitizer and UndefinedBehaviorSanitizer. Reproduce on Ubuntu 24.04 with the [build dependencies](DEVICE.md), PHP CLI, openssl and ffmpeg.
 
 ```sh
