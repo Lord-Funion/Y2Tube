@@ -9,6 +9,20 @@ const designs = {
     <path d="M38 52H122" stroke="#fff" opacity=".82" stroke-width="9" stroke-linecap="round"/>
     <rect x="23" y="62" width="114" height="69" rx="17" fill="#fff"/>
     <path fill="#DD2445" d="M69 81Q66 79 66 83V110Q66 114 70 112L96 99Q100 97 96 94Z"/>`],
+  reelay: ['#574BE8','#171343',`
+    <defs>
+      <linearGradient id="ribbon" x1=".05" y1="0" x2=".9" y2="1">
+        <stop stop-color="#EDFEFF"/><stop offset=".46" stop-color="#70F6EF"/><stop offset="1" stop-color="#40ACFF"/>
+      </linearGradient>
+      <linearGradient id="tail" x1="0" y1="0" x2="1" y2="1">
+        <stop stop-color="#3384D4"/><stop offset=".44" stop-color="#8BE8FF"/><stop offset="1" stop-color="#F3F7FF"/>
+      </linearGradient>
+    </defs>
+    <path d="M88 95L121 124" stroke="url(#tail)" stroke-width="21" stroke-linecap="round"/>
+    <path fill="url(#ribbon)" fill-rule="evenodd"
+      d="M35 124V42Q35 26 51 26H83C141 26 142 104 84 104H56V124A10.5 10.5 0 0 1 35 124Z
+         M56 47V83H83C111 83 111 47 83 47Z"/>
+    <path fill="#FFFFFF" d="M69 56Q69 53 72 55L87 63Q90 65 87 67L72 75Q69 77 69 74Z"/>`],
   jellyfin: ['#222344','#0B1229',`
     <defs><linearGradient id="mark" x1="0" y1=".2" x2="1" y2=".78">
       <stop stop-color="#C387FF"/><stop offset="1" stop-color="#39CCFB"/></linearGradient></defs>
@@ -23,19 +37,21 @@ const designs = {
     <path fill="url(#mark)" d="M47 26H83L119 80L83 134H47L83 80Z"/>`]
 };
 async function render() {
-  fs.mkdirSync('app/assets', {recursive:true});
+  for (const dir of ['app', 'reelay']) fs.mkdirSync(dir + '/assets', {recursive:true});
   for (const [name,[a,b,shape]] of Object.entries(designs)) {
     const svg = r => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 160 160">
       <defs><linearGradient id="bg" x1=".2" y1="0" x2=".8" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs>
       <rect width="160" height="160" rx="${r}" fill="url(#bg)"/>${shape}</svg>`);
-    await sharp(svg(0)).resize(192).removeAlpha().png().toFile(name === 'y2tube' ? 'app/icon.png' : 'app/assets/'+name+'.png');
+    const dir = name === 'y2tube' ? 'app' : 'reelay';
+    const png = name === 'reelay' || name === 'y2tube' ? 'icon.png' : 'assets/'+name+'.png';
+    await sharp(svg(0)).resize(192).removeAlpha().png().toFile(dir+'/'+png);
     const data = [];
     for (const side of [28,60]) {
       const bgra = await sharp(svg(35)).resize(side).ensureAlpha().raw().toBuffer();
       for(let i=0; i<bgra.length; i+=4) [bgra[i],bgra[i+2]] = [bgra[i+2],bgra[i]];
       data.push(bgra);
     }
-    fs.writeFileSync('app/assets/'+name+'.bgra', Buffer.concat(data));
+    fs.writeFileSync(dir+'/assets/'+name+'.bgra', Buffer.concat(data));
   }
 }
 render().catch(err => {console.error(err);process.exit(1)});

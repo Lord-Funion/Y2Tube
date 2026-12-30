@@ -2,7 +2,7 @@
 
 #include "client.hpp"
 #include "player.hpp"
-#include "reborn.hpp"
+#include "icons.hpp"
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -42,7 +42,6 @@ public:
 };
 
 namespace browse {
-void icon(y2_program *, int index, int x, int y, uint32_t ink);
 std::string number(int n);
 void directory(y2_program *, const std::vector<Channel> &, int first, int cursor);
 void videos(y2_program *, const Channel &, const Uploads &, int first, int cursor,

@@ -1,7 +1,7 @@
-Y2Tube includes parts of FFmpeg 9.0.2 under the GNU LGPL 2.1 or later.
+Y2Tube and Reelay include parts of FFmpeg 9.0.2 under the GNU LGPL 2.1 or later.
 The license text is in LICENSE-FFmpeg.txt. The unmodified source is at
 https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz and accompanies the build.
-To modify and relink, use the Y2Tube sources and tools/build.py as described
+To modify and relink, use the app sources and tools/build.py as described
 in docs/DEVICE.md. You can modify the library for your own use and reverse
 engineer the program to debug such modifications.
 

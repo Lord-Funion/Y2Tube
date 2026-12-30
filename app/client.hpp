@@ -1,38 +1,13 @@
 #pragma once
-
-#include "y2program.h"
-#include <nlohmann/json.hpp>
-#include <cstdint>
-#include <filesystem>
-#include <functional>
-#include <string>
-#include <vector>
+#include "library.hpp"
 
 namespace tube {
-using Json = nlohmann::json;
-namespace fs = std::filesystem;
-constexpr uint64_t file_limit = 256u << 20;
-constexpr uint64_t shelf_limit = 512u << 20;
-
 struct Settings {
     std::string api;
     std::string token;
     int quality = 360;
     bool cleanup = true;
     bool light = false;
-};
-
-struct Video {
-    std::string id, title, channel;
-    int duration = 0;
-    bool thumbnail = false;
-    std::vector<int> qualities;
-};
-
-struct Saved {
-    Video video;
-    uint64_t bytes;
-    int height;
 };
 
 // Public search results never carry a download capability or a catalog credential.
@@ -74,23 +49,6 @@ Settings load_settings(y2_program *);
 void save_settings(y2_program *, const Settings &);
 Settings read_pairing(y2_program *, const char *path, const Settings &current);
 
-class Shelf {
-    fs::path directory;
-public:
-    explicit Shelf(const fs::path &home);
-    fs::path film(const std::string &id) const;
-    std::vector<Saved> items() const;
-    uint64_t used() const;
-    uint64_t room() const;
-    bool has(const std::string &id) const;
-    void remove(const std::string &id);
-    void commit(const Saved &, const fs::path &partial);
-    fs::path staging() const;
-};
-
-using Progress = std::function<bool(uint64_t done, uint64_t total)>;
-using Status = std::function<bool(const char *label, int percent, int wait_ms)>;
-
 std::string search_key(y2_program *);
 std::string import_key(y2_program *);
 void store_key(y2_program *, const std::string &);
@@ -120,6 +78,4 @@ private:
               const Progress &) const;
 };
 
-int quality_for(const Video &video, int preferred);
-std::string size_label(uint64_t);
 }

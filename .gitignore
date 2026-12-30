@@ -15,3 +15,5 @@ Y2Tube-settings.json
 Y2Tube-search-key.txt
 youtube.key
 /app/LICENSE*
+/reelay/build/
+/reelay/LICENSE*

@@ -32,7 +32,7 @@ def reply(h, request):
     origin = "https://127.0.0.1:" + str(h.server.server_port)
     code, payload = 200, {}
     if path.startswith("/jellyfin/"):
-        assert not token and not client and auth.startswith('MediaBrowser Client="Y2Tube"')
+        assert not token and not client and auth.startswith('MediaBrowser Client="Reelay"')
         device = auth.split('DeviceId="')[1].split('"')[0]
         assert len(device) == 32 and DEVICES.setdefault("jellyfin", device) == device
         if path.startswith(("/jellyfin/QuickConnect/", "/jellyfin/Users/Authenticate")):
@@ -78,7 +78,7 @@ def reply(h, request):
         else:
             raise AssertionError(path)
     else:
-        assert not auth and client and len(client) == 32 and h.headers["X-Plex-Product"] == "Y2Tube"
+        assert not auth and client and len(client) == 32 and h.headers["X-Plex-Product"] == "Reelay"
         assert DEVICES.setdefault("plex", client) == client
         if path.startswith("/plex/") or path == "/pms/identity":
             assert token is None
@@ -138,15 +138,20 @@ def reply(h, request):
     h.wfile.write(data)
     return True
 
-def exercises(work, drive, pairing, clip):
+def exercises(work, drive, pairing, clip, files):
     global MODE
     data = work / "data"
     videos = data / "videos"
-    servers = "wheel 4; select; "
-    jelly, plex = servers + "select; ", servers + "wheel 1; select; "
+    jelly, plex = "wheel 1; select; ", "select; "
+    drive("Reelay home and light mode", "shot 00-reelay; wheel 4; select; wheel 2; select; back; shot 44-light-servers")
+    opts = data / "settings.json"
+    assert json.loads(opts.read_text()) == dict(quality=360, delete_after_playback=True, light_theme=True)
+    drive("Reelay independent settings", "shot 44-restart; wheel 4; select; wheel 2; select")
+    assert not json.loads(opts.read_text())["light_theme"]
+    assert not REQUESTS
     step = "select; wait 470; "
     login = jelly + "back; previous; select; wait 500; "
-    raw = work / "files/internal/Y2Tube-jellyfin.txt"
+    raw = files / "Reelay-jellyfin.txt"
     origin = pairing["api_url"].removesuffix("/y2tube")
     jf = data / "jellyfin-account.json"
     px = data / "plex-account.json"
@@ -196,10 +201,10 @@ def exercises(work, drive, pairing, clip):
     assert REQUESTS[-1][1] == "/pms/library/sections"
     MODE = ""
     drive("Plex library, pagination, seasons, episodes and queue",
-          servers + "shot 54-servers; wheel 1; select; " + step + "shot 55-libraries; " +
+          "shot 54-servers; select; " + step + "shot 55-libraries; " +
           step + "wheel 24; " + step + "shot 56-page; " + step * 2 + "shot 57-episodes; " + step +
-          "shot 58-plex-video; next; select; " + "back; wait 400; " * 6 +
-          "wheel -1; select; shot 59-queue; " + step + "shot 60-plex-saved")
+          "shot 58-plex-video; next; select; " + "back; wait 400; " * 5 +
+          "wheel 3; select; shot 59-queue; " + step + "shot 60-plex-saved")
     assert target.read_bytes() == clip.read_bytes()
     assert REQUESTS[-1] == ("GET", "/pms/library/parts/199/29/file.mp4")
     assert ("GET", "/pms/library/metadata/34/children") in REQUESTS
@@ -207,5 +212,6 @@ def exercises(work, drive, pairing, clip):
         drive("forget service account", prefix + "wheel 2; select; wheel 1; select")
         assert not account.read_bytes()
     assert target.read_bytes() == clip.read_bytes()
-    assert json.loads((data / "settings.json").read_text()) == pairing
+    assert set(json.loads(opts.read_text())) == {"quality", "delete_after_playback", "light_theme"}
+    assert not (data / "youtube.key").exists()
     print("Media library and account tests passed", flush=True)

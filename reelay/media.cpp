@@ -1,4 +1,5 @@
 #include "media.hpp"
+#include "brand.hpp"
 #include "player.hpp"
 
 #include <algorithm>
@@ -13,6 +14,14 @@
 #include <unistd.h>
 
 namespace tube::media {
+Response send(const std::string &url, const std::vector<std::string> &headers,
+                            const char *method, const std::string &body, const Progress &progress,
+                            size_t limit, FILE *file, bool allow_lan) {
+    Transfer t{limit, 0, file, {}, progress};
+    const long result = transmit(url, headers, method, body, t, file ? 1800L : 16L, allow_lan);
+    return {result, std::move(t.body), t.size};
+}
+
 namespace {
 using std::string;
 using Strings = std::vector<string>;
@@ -101,12 +110,12 @@ Strings headers(const Account &a, const char *accept) {
     validate(a);
     Strings h{string("Accept: ") + accept};
     if (a.service == Service::plex) {
-        h.insert(h.end(), {"X-Plex-Product: Y2Tube", "X-Plex-Version: 1.5.0", "X-Plex-Platform: Linux",
+        h.insert(h.end(), {"X-Plex-Product: " APP_NAME, "X-Plex-Version: " APP_VERSION, "X-Plex-Platform: Linux",
                            "X-Plex-Device: Innioasis Y2", "X-Plex-Client-Identifier: " + a.device});
         if (!a.token.empty()) h.push_back("X-Plex-Token: " + a.token);
     } else {
-        string auth = "Authorization: MediaBrowser Client=\"Y2Tube\", Device=\"Innioasis Y2\", DeviceId=\""
-                    + a.device + "\", Version=\"1.5.0\"";
+        string auth = "Authorization: MediaBrowser Client=\"" APP_NAME "\", Device=\"Innioasis Y2\", DeviceId=\""
+                    + a.device + "\", Version=\"" APP_VERSION "\"";
         if (!a.token.empty()) auth += ", Token=\"" + a.token + "\"";
         h.push_back(auth);
     }
@@ -115,7 +124,7 @@ Strings headers(const Account &a, const char *accept) {
 
 void check(long code) {
     if (code == 200) return;
-    if (code == 401) throw Error("Session expired. Sign in again under Media servers.");
+    if (code == 401) throw Error("Session expired. Choose Change server or account to sign in again.");
     if (code == 403) throw Error("The server has not allowed this action for your account.");
     if (code == 404) throw Error("Item or service unavailable. Check the server and sign-in code.");
     if (code == 429) throw Error("Too many requests. Wait a minute and try again.");
@@ -151,7 +160,7 @@ bool valid_base(const string &url) {
     const size_t pos = plain(url) ? 7 : 8;
     const auto slash = url.find('/', pos);
     const string host = url.substr(pos, slash - pos);
-    if (!valid_server("https://" + host + "/y2tube")) return false;
+    if (!valid_authority(host)) return false;
     if (plain(url)) {
         in_addr addr{};
         if (inet_pton(AF_INET, host.substr(0, host.find(':')).c_str(), &addr) != 1) return false;
@@ -174,17 +183,18 @@ bool valid_base(const string &url) {
 }
 
 string jelly_address(y2_program *p) {
-    int fd = y2_open_file(p, "internal/Y2Tube-jellyfin.txt");
+    int fd = y2_open_file(p, "internal/Reelay-jellyfin.txt");
+    if (fd < 0) fd = y2_open_file(p, "internal/Y2Tube-jellyfin.txt"); // 1.5 address file
     if (fd < 0) return "https://";
     char bytes[336];
     auto n = ::read(fd, bytes, sizeof(bytes));
     close(fd);
-    if (n < 1 || n == static_cast<ssize_t>(sizeof(bytes))) throw Error("Check Y2Tube-jellyfin.txt");
+    if (n < 1 || n == static_cast<ssize_t>(sizeof(bytes))) throw Error("Check your Jellyfin address file.");
     string s(bytes, n);
     if (s.compare(0, 3, "\xef\xbb\xbf") == 0) s.erase(0, 3);
     s.erase(s.find_last_not_of("\r\n\t ") + 1);
     s = clean_base(s);
-    if (!valid_base(s)) throw Error("Use a server address only in Y2Tube-jellyfin.txt.");
+    if (!valid_base(s)) throw Error("The Jellyfin file should contain only a server address.");
     return s;
 }
 

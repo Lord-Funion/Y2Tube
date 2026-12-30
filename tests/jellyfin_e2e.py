@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-from simulator import site, MANIFEST, BUILD, ROOT, PNG
+from simulator import site, REELAY as MANIFEST, REELAY_BUILD as BUILD, ROOT, PNG
 
 # Official Jellyfin 10.11.6 image. Avoid a moving tag.
 IMAGE = "jellyfin/jellyfin@sha256:333b647716631443a43c7fabac4b0c46b4e2f036bad19547e00958f10f721b85"
@@ -107,7 +107,7 @@ def test(work, https, pairing, clip):
         data.mkdir()
         files = work / "files/internal"
         files.mkdir(parents=True)
-        shutil.copytree(ROOT / "app/assets", work / "assets")
+        shutil.copytree(ROOT / "reelay/assets", work / "assets")
         (files / "Y2Tube-jellyfin.txt").write_text(pairing["api_url"].removesuffix("/y2tube") + "/jfactual")
         def drive(script):
             env = dict(os.environ, Y2_PROGRAM_ID=MANIFEST["id"], Y2_PROGRAM_DATA=str(data), HOME=str(data),
@@ -117,7 +117,7 @@ def test(work, https, pairing, clip):
             subprocess.run([BUILD / "sim/app"], cwd=work, env=env, timeout=65, check=True)
             for img in work.glob("*.ppm"):
                 (BUILD / "shots" / (img.stem + ".png")).write_bytes(PNG(img.read_bytes()))
-        start = "wheel 4; select; select; "
+        start = "wheel 1; select; "
         drive(start + "back; previous; select; wait 1800; select; wait 1800; shot 70-connected")
         assert (data / "jellyfin-account.json").is_file()
         for n in range(2):

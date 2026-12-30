@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "reelay",
+  "name": "Reelay",
+  "version": "1.0.0",
+  "api": 2,
+  "role": "app",
+  "exec": "reelay",
+  "description": "Browse Plex and Jellyfin libraries and save movies and episodes for offline viewing.",
+  "permissions": [
+    "network",
+    "sound",
+    "files"
+  ]
+}

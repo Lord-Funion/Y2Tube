@@ -1,0 +1,12 @@
+wait 250
+shot 01-reelay
+wheel 4
+select
+wait 150
+shot 02-reelay-settings
+back
+wheel -2
+select
+wait 150
+shot 03-reelay-saved
+end

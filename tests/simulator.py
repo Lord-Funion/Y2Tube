@@ -21,6 +21,8 @@ import media_fixture
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "app/build"
 MANIFEST = json.loads((ROOT / "app/manifest.json").read_text())
+REELAY = json.loads((ROOT / "reelay/manifest.json").read_text())
+REELAY_BUILD = ROOT / "reelay/build"
 PNG = runpy.run_path(str(ROOT / "Y2Linux/sdk/y2app"))["png"]
 VID = "aaaaaaaaaaa"
 DONE = "back; back; previous; select; "
@@ -194,15 +196,17 @@ def test(work, pairing, clip):
     shots = BUILD / "shots"
     shots.mkdir(exist_ok=True)
 
-    def drive(name, script):
+    def drive(name, script, *, manifest=MANIFEST, build=BUILD, directory=work):
+        data = directory / "data"
+        shots = build / "shots"
         print("Testing", name, flush=True)
-        env = dict(os.environ, Y2_PROGRAM_ID=MANIFEST["id"], Y2_PROGRAM_DATA=str(data), HOME=str(data),
+        env = dict(os.environ, Y2_PROGRAM_ID=manifest["id"], Y2_PROGRAM_DATA=str(data), HOME=str(data),
                    Y2TUBE_TEST_SERVER=pairing["api_url"].removesuffix("/y2tube"),
-                   Y2_SIM_PERMISSIONS=" ".join(MANIFEST["permissions"]), Y2_SIM_FILES=str(files.parent),
-                   Y2_SIM_SHOTS=str(work), Y2_SIM_SCRIPT=script + "; end", SSL_CERT_FILE=str(work / "ca.pem"),
+                   Y2_SIM_PERMISSIONS=" ".join(manifest["permissions"]), Y2_SIM_FILES=str(files.parent),
+                   Y2_SIM_SHOTS=str(directory), Y2_SIM_SCRIPT=script + "; end", SSL_CERT_FILE=str(work / "ca.pem"),
                    ASAN_OPTIONS="detect_leaks=0:hard_rss_limit_mb=1024")
-        result = subprocess.run([BUILD / "sim/app"], cwd=work, env=env, timeout=35)
-        for shot in work.glob("*.ppm"):
+        result = subprocess.run([build / "sim/app"], cwd=directory, env=env, timeout=35)
+        for shot in directory.glob("*.ppm"):
             (shots / (shot.stem + ".png")).write_bytes(PNG(shot.read_bytes()))
         result.check_returncode()
 
@@ -337,7 +341,7 @@ def test(work, pairing, clip):
     assert [item[1]["offset"] for item in BROWSE[-4:]] == [["0"], ["24"], ["0"], ["0"]]
     assert not any(path == "/y2tube/download" for _, path, _ in CALLS[requests:])
     drive("light theme", "wheel 5; select; wheel 6; select; shot 18-light; back; wheel -1; select; "
-          "shot 44-light-servers; back; wheel -3; select; wheel 3; select; shot 19-light-keys")
+          "shot 44-link; back; wheel -3; select; wheel 3; select; shot 19-light-keys")
     assert json.loads(settings.read_text())["light_theme"]
     drive("light channel view", "shot 30-home-light; select; wait 650; wheel 2; shot 31-light; "
           "select; wait 1100; shot 32-uploads-light")
@@ -362,7 +366,26 @@ def test(work, pairing, clip):
     drive("catalog pages", "wheel 1; select; wheel 1; select; " + TYPE_A +
           "wait 650; wheel 24; select; wait 650; shot 20-page; wheel 3; select; wait 650")
     assert CALLS[-3:] == [("GET", "/y2tube/search", 200)] * 3
-    media_fixture.exercises(work, drive, pairing, clip)
+    # Different launch targets and private program directories, just like Reborn.
+    assert REELAY["id"] == REELAY["exec"] == "reelay" and MANIFEST["id"] == "y2tube"
+    assert not media_fixture.REQUESTS
+    relay = work / "reelay"
+    (relay / "data").mkdir(parents=True)
+    shutil.copytree(ROOT / "reelay/assets", relay / "assets")
+    def relay_drive(name, script):
+        drive(name, script, manifest=REELAY, build=REELAY_BUILD, directory=relay)
+    old_calls = list(CALLS)
+    media_fixture.exercises(relay, relay_drive, pairing, clip, files)
+    assert CALLS == old_calls and json.loads(settings.read_text()) == pairing
+    assert not list(data.glob("*-account.json")) and not list(videos.glob("px-*.mp4"))
+    # The old combined build's server downloads are still playable on upgrade.
+    old_id = "px-40-" + media_fixture.CID + "-92"
+    for ext in [".mp4", ".json"]:
+        shutil.copyfile(relay / "data/videos" / (old_id + ext), videos / (old_id + ext))
+    drive("play 1.5.0 offline media in upgraded Y2Tube", PLAY + "; wait 3100")
+    assert not (videos / (old_id + ".mp4")).exists()
+    assert (relay / "data/videos" / (old_id + ".mp4")).exists()
+    assert CALLS == old_calls
     rows[VID]["duration"] = 21600
     catalog.write_text(json.dumps(rows))
     # A valid top-level ISO BMFF free-space box exercises large transfers without a big fixture.

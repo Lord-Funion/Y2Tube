@@ -1,4 +1,4 @@
-name: Y2Tube CI
+name: Y2Tube and Reelay CI
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -35,15 +35,18 @@ jobs:
         run: |
           python3 tools/build.py pack
           arm-linux-gnueabihf-readelf -d -A app/build/y2tube/y2tube
-          cd app/build
+          python3 tools/build.py pack --app reelay
+          arm-linux-gnueabihf-readelf -d -A reelay/build/reelay/reelay
+          python3 tests/packages.py
+          mkdir installers
+          cp app/build/*.zip reelay/build/*.zip installers/
+          cd installers
           sha256sum *.zip > SHA256SUMS
       - if: matrix.target == 'arm'
         uses: actions/upload-artifact@v4
         with:
-          name: y2tube-app
-          path: |
-            app/build/*.zip
-            app/build/SHA256SUMS
+          name: player-apps
+          path: installers/
       - if: matrix.target == 'arm'
         uses: actions/upload-artifact@v4
         with:
@@ -53,7 +56,9 @@ jobs:
       - if: matrix.target == 'host'
         env:
           Y2TUBE_SIM_TEST: "1"
-        run: python3 tools/build.py sim --shots app/build/shots
+        run: |
+          python3 tools/build.py sim --shots app/build/shots
+          python3 tools/build.py sim --app reelay --shots reelay/build/shots
       - if: matrix.target == 'host'
         run: python3 tests/jellyfin_e2e.py
       - if: matrix.target == 'host'
@@ -62,4 +67,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: simulator
-          path: app/build/shots
+          path: |
+            app/build/shots
+            reelay/build/shots

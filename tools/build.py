@@ -1,6 +1,8 @@
 """Build with the unmodified Y2Linux SDK and a statically linked MP4 decoder."""
 import argparse
 import hashlib
+import json
+import tempfile
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +13,6 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPS = ROOT / ".deps"
-APP = ROOT / "app"
 FF = "ffmpeg-9.0.2"
 JSON_SHA = "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63"
 FF_SHA = "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
@@ -28,7 +29,7 @@ def fetch(url, path, sha):
     path.write_bytes(data)
 
 
-def prepare(arm, sdk):
+def prepare(arm, sdk, project):
     includes = DEPS / "include"
     fetch("https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp",
           includes / "nlohmann/json.hpp", JSON_SHA)
@@ -59,10 +60,10 @@ def prepare(arm, sdk):
                           "--extra-cflags=-mfpu=neon-vfpv4 -mfloat-abi=hard"])
         subprocess.run(["./configure", *flags], cwd=source, check=True)
     subprocess.run(["make", "-s", f"-j{min(8, os.cpu_count() or 2)}"], cwd=source, check=True)
-    shutil.copyfile(source / "COPYING.LGPLv2.1", APP / "LICENSE-FFmpeg.txt")
-    shutil.copyfile(sdk / "c/DejaVu-LICENSE.txt", APP / "LICENSE-DejaVu.txt")
-    shutil.copyfile(ROOT / "LICENSE", APP / "LICENSE.txt")
-    shutil.copyfile(ROOT / "docs/THIRD-PARTY.txt", APP / "LICENSE-notices.txt")
+    shutil.copyfile(source / "COPYING.LGPLv2.1", project / "LICENSE-FFmpeg.txt")
+    shutil.copyfile(sdk / "c/DejaVu-LICENSE.txt", project / "LICENSE-DejaVu.txt")
+    shutil.copyfile(ROOT / "LICENSE", project / "LICENSE.txt")
+    shutil.copyfile(ROOT / "docs/THIRD-PARTY.txt", project / "LICENSE-notices.txt")
     # y2app chooses the C++ driver by replacing gcc with g++. Supply the same
     # toolchain for both, adding the decoder archives only at the link step.
     test_flag = "-DY2TUBE_TEST_SERVER" if not arm and os.getenv("Y2TUBE_SIM_TEST") == "1" else ""
@@ -82,14 +83,32 @@ exec {prefix}{name} "$@" -Wl,--start-group "$VIDEO_LIBS"/lib*/lib*.a -Wl,--end-g
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--app", choices=("y2tube", "reelay"), default="y2tube")
     parser.add_argument("--sdk", type=Path, default=ROOT / "Y2Linux/sdk")
     parser.add_argument("action", choices=("sim", "pack", "check", "build"))
     args, other = parser.parse_known_args()
     sdk = args.sdk.resolve()
     if not (sdk / "y2app").is_file():
         raise SystemExit("Pass --sdk pointing to the Y2Linux sdk directory")
-    env = prepare(args.action != "sim", sdk)
-    subprocess.run([sys.executable, sdk / "y2app", args.action, APP, *other], env=env, check=True)
+    source = ROOT / ("app" if args.app == "y2tube" else "reelay")
+    manifest = json.loads((source / "manifest.json").read_text())
+    if manifest["id"] != args.app:
+        raise SystemExit("Unexpected application ID")
+    # Each SDK project has only its own entry point, service code and assets.
+    # Build output remains in the app directory for the simulator and packager.
+    with tempfile.TemporaryDirectory() as folder:
+        project = Path(folder)
+        for base in (ROOT / "shared", source):
+            for path in base.iterdir():
+                if path.suffix in {".cpp", ".hpp"} or path.name in {"screenshots.txt", "manifest.json", "icon.png"}:
+                    shutil.copyfile(path, project / path.name)
+        shutil.copytree(source / "assets", project / "assets")
+        (source / "build").mkdir(exist_ok=True)
+        (project / "build").symlink_to(source / "build", target_is_directory=True)
+        (project / "brand.hpp").write_text("#pragma once\n" + "".join(
+            f'#define APP_{key.upper()} {json.dumps(manifest[key])}\n' for key in ("id", "name", "version")))
+        env = prepare(args.action != "sim", sdk, project)
+        subprocess.run([sys.executable, sdk / "y2app", args.action, project, *other], env=env, check=True)
 
 
 if __name__ == "__main__":
