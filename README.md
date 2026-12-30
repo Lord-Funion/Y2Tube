@@ -19,6 +19,9 @@ The store source is in [reelay](reelay) on this branch. Its app ID is `reelay-qu
 ```sh
 python3 Y2Linux/sdk/y2app check reelay
 python3 Y2Linux/sdk/y2app sim reelay --shots shots
+python3 tests/check.py
 ```
+
+The last command runs the SDK simulator with synthetic Plex and Jellyfin responses in a temporary copy. No account or live server is required.
 
 Released under the [MIT license](reelay/LICENSE). Reelay is an independent app.
