@@ -45,13 +45,14 @@ def prepare(arm, sdk, project):
     prefix = "arm-linux-gnueabihf-" if arm else ""
     work = DEPS / ("arm" if arm else "host")
     source = work / FF
-    if not (source / "ffbuild/config.mak").is_file():
+    configuration = source / "ffbuild/config.mak"
+    if not configuration.is_file() or "HAVE_PTHREADS=yes" not in configuration.read_text():
         with tarfile.open(archive) as tar:
             tar.extractall(work, filter="data")
         flags = ["--disable-everything", "--disable-network", "--disable-autodetect",
                  "--disable-debug", "--disable-doc", "--disable-programs", "--disable-avdevice",
-                 "--disable-avfilter", "--disable-x86asm", "--disable-pthreads", "--disable-shared",
-                 "--enable-small", "--enable-pic", "--enable-static", "--enable-protocol=file",
+                 "--disable-avfilter", "--disable-x86asm", "--enable-pthreads", "--disable-shared",
+                 "--enable-pic", "--enable-static", "--enable-protocol=file",
                  "--enable-decoder=h264,aac,mjpeg", "--enable-demuxer=mov", "--enable-parser=h264,aac",
                  "--extra-cflags=-ffunction-sections -fdata-sections"]
         if arm:
@@ -70,7 +71,7 @@ def prepare(arm, sdk, project):
     audio_test = ""
     if test_flag:
         shutil.copyfile(ROOT / "tests/audio_probe.c", project / "audio_probe.c")
-        audio_test = "-Wl,--wrap=y2_sound_open,--wrap=y2_sound_write,--wrap=y2_sound_close"
+        audio_test = "-Wl,--wrap=y2_sound_open,--wrap=y2_sound_write,--wrap=y2_sound_close,--wrap=y2_present"
     for name in ("gcc", "g++"):
         wrapper = work / name
         wrapper.write_text(f'''#!/bin/sh

@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 y2_sound *__real_y2_sound_open(y2_program *, int, int);
 int __real_y2_sound_write(y2_sound *, const int16_t *, int);
@@ -14,11 +16,39 @@ void __real_y2_sound_close(y2_sound *);
 static int opens, closes, frames, left, right;
 static const char *mode;
 
+int __real_y2_present(y2_program *);
+static long long opened_at;
+static int pictures, previous, gap, first_sound = -1, starvation;
+
+static long long now(void) {
+    struct timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return (long long)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+}
+
+int __wrap_y2_present(y2_program *p) {
+    if (mode && !strcmp(mode, "pacing") && !closes) {
+        int elapsed = (int)(now() - opened_at);
+        if (pictures && elapsed - previous > gap) gap = elapsed - previous;
+        previous = elapsed;
+        ++pictures;
+        // Model the synchronous page flip, plus a one-off slow display.
+        usleep(pictures == 30 ? 125000 : 12000);
+    }
+    return __real_y2_present(p);
+}
+
 static void report(void) {
     FILE *f = fopen("probe.txt", "w");
     assert(f);
     fprintf(f, "%d %d %d %d %d\n", opens, closes, frames, left, right);
     fclose(f);
+    if (!strcmp(mode, "pacing")) {
+        f = fopen("pacing.txt", "w");
+        assert(f);
+        fprintf(f, "%d %d %d %d %d\n", pictures, previous, gap, first_sound, starvation);
+        fclose(f);
+    }
 }
 
 y2_sound *__wrap_y2_sound_open(y2_program *p, int rate, int channels) {
@@ -30,7 +60,9 @@ y2_sound *__wrap_y2_sound_open(y2_program *p, int rate, int channels) {
     if (mode && !strcmp(mode, "busy") && opens < 3) { errno = EBUSY; return NULL; }
     if (mode && !strcmp(mode, "retry") && opens == 1) { errno = EINVAL; return NULL; }
     if (mode && !strcmp(mode, "refused")) { errno = EACCES; return NULL; }
-    return __real_y2_sound_open(p, rate, channels);
+    y2_sound *s = __real_y2_sound_open(p, rate, channels);
+    opened_at = now();
+    return s;
 }
 
 int __wrap_y2_sound_write(y2_sound *s, const int16_t *data, int count) {
@@ -39,6 +71,12 @@ int __wrap_y2_sound_write(y2_sound *s, const int16_t *data, int count) {
     for (int i = 0; i < n; ++i) {
         left |= data[2*i] != 0;
         right |= data[2*i+1] != 0;
+    }
+    if (n > 0 && mode && !strcmp(mode, "pacing")) {
+        int elapsed = (int)(now() - opened_at);
+        if (first_sound < 0) first_sound = elapsed;
+        int late = elapsed - first_sound - frames * 1000 / 44100;
+        if (late > starvation) starvation = late;
     }
     frames += n;
     return n;

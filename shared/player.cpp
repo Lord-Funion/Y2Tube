@@ -14,6 +14,7 @@ extern "C" {
 #include <chrono>
 #include <cerrno>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <stdexcept>
 
@@ -38,7 +39,8 @@ struct Decoder {
         if (parameters && avcodec_parameters_to_context(context, parameters) < 0)
             throw std::runtime_error("The video track is invalid");
         context->max_pixels = 896 * 512; // Allow codec block alignment.
-        context->thread_count = 1;
+        // Decode consecutive H.264 pictures on two of the Y2's four cores.
+        context->thread_count = id == AV_CODEC_ID_H264 ? 2 : 1;
         if (avcodec_open2(context, decoder, nullptr) < 0)
             throw std::runtime_error("Could not open the media decoder");
     }
@@ -50,6 +52,9 @@ struct Samples {
 };
 
 struct Packet {
+    Packet() = default;
+    Packet(const Packet &) = delete;
+    Packet &operator=(const Packet &) = delete;
     AVPacket *ptr = av_packet_alloc();
     ~Packet() { av_packet_free(&ptr); }
 };
@@ -65,7 +70,7 @@ struct Scaler {
         const int height = std::min(max_height, std::max(1, width * frame.height / frame.width));
         context = sws_getCachedContext(context, frame.width, frame.height,
             static_cast<AVPixelFormat>(frame.format), width, height, AV_PIX_FMT_BGRA,
-            SWS_BILINEAR, nullptr, nullptr, nullptr);
+            frame.format == AV_PIX_FMT_YUV420P ? SWS_FAST_BILINEAR : SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (!context) throw std::runtime_error("Could not resize the video");
         out.width = width;
         out.height = height;
@@ -154,29 +159,50 @@ struct Player {
     int duration;
     Playback result = Playback::complete;
     Clock::time_point start = Clock::now(), deadline;
-    int64_t position = 0, last_picture = 0;
-    bool decoded_audio = false, decoded_picture = false, paused = false, redraw = false, clock_started = false;
+    int64_t position = 0;
+    int shown_width = -1, shown_height = -1;
+    bool shown_pause = false;
+    bool paused = false, redraw = false, clock_started = false;
     Picture picture;
     Audio audio;
 
     Player(y2_program *p, const std::string &name, int seconds)
         : program(p), title(name), duration(seconds), deadline(Clock::now() + std::chrono::seconds(5)) {}
 
-    void draw() {
+    void draw(bool new_picture = false) {
         if (!y2_lit(program)) return;
-        y2_fill(program, 0, 0, y2_width(program), y2_height(program), 0x06070A);
-        if (!picture.pixels.empty())
-            y2_image(program, (y2_width(program) - picture.width) / 2, (290 - picture.height) / 2,
-                     picture.width, picture.height, picture.pixels.data());
-        const auto short_title = title.substr(0, y2_text_fit(title.c_str(), 432, Y2_SMALL));
-        y2_text_sized(program, 23, 297, short_title.c_str(), 0xF6F6F8, Y2_SMALL);
+        int w = y2_width(program), h = y2_height(program);
+        if (picture.width > w || picture.height > h) throw std::runtime_error("Display is too small");
+        // The SDK retains pixels across page flips. Only the progress bar and
+        // the opaque video rectangle change from one running frame to the next.
+        const bool repaint = redraw || shown_pause != paused || shown_width != picture.width ||
+                             shown_height != picture.height;
+        if (repaint) {
+            shown_width = picture.width;
+            shown_height = picture.height;
+            shown_pause = paused;
+            y2_fill(program, 0, 0, w, h, 0x06070A);
+            const auto short_title = title.substr(0, y2_text_fit(title.c_str(), 432, Y2_SMALL));
+            y2_text_sized(program, 23, 297, short_title.c_str(), 0xF6F6F8, Y2_SMALL);
+            const char *controls = paused ? "Play to resume     Back to stop" : "Play to pause     Back to stop";
+            y2_text_sized(program, 23, 332, controls, 0xB4B8C2, Y2_SMALL);
+            if (!audio.output) y2_text_sized(program, 391, 332, "Muted", 0xFFCC70, Y2_SMALL);
+        }
+        if ((repaint || new_picture) && !picture.pixels.empty()) {
+            int x = (w - picture.width) / 2, y = (std::min(290, h) - picture.height) / 2;
+            auto *dest = y2_pixels(program) + y * w + x;
+            if (picture.width == w) {
+                std::memcpy(dest, picture.pixels.data(), picture.pixels.size() * sizeof(uint32_t));
+            } else {
+                for (int row = 0; row < picture.height; ++row)
+                    std::memcpy(dest + row * w, picture.pixels.data() + row * picture.width,
+                                picture.width * sizeof(uint32_t));
+            }
+        }
         y2_fill(program, 23, 323, 434, 4, 0x363944);
         y2_fill(program, 23, 323, static_cast<int>(434 * std::min<int64_t>(position, duration * 1000LL)
             / std::max<int64_t>(1, duration * 1000LL)), 4, 0x6EA0FF);
-        const char *controls = paused ? "Play to resume     Back to stop" : "Play to pause     Back to stop";
-        y2_text_sized(program, 23, 332, controls, 0xB4B8C2, Y2_SMALL);
-        if (!audio.output) y2_text_sized(program, 391, 332, "Muted", 0xFFCC70, Y2_SMALL);
-        y2_present(program);
+        if (y2_present(program) < 0) throw std::runtime_error("Display stopped. Your video is still saved.");
     }
 
     bool event(int ms) {
@@ -252,25 +278,108 @@ struct Player {
             else if (Clock::now() - progress > std::chrono::seconds(3))
                 throw std::runtime_error("Audio stopped responding. Your video is still saved.");
             sent += n;
-            if (!event(n ? 0 : 12)) return false;
+            if (!event(n ? 0 : 4)) return false;
         }
         return true;
     }
 
-    bool sound(const AVFrame &frame, int64_t pts) {
-        if (!wait_until(std::max<int64_t>(0, pts - 105))) return false;
-        decoded_audio = true;
-        return !audio.output || write_audio(audio.convert(frame));
+    int64_t elapsed() const {
+        return std::chrono::duration_cast<Ms>(Clock::now() - start).count();
     }
 
     bool image(const AVFrame &frame, int64_t pts, Scaler &scaler) {
+        // Never spend another display refresh on an obsolete picture. Its
+        // reference frames were still decoded, so the next picture is valid.
+        if (!picture.pixels.empty() && elapsed() - pts > 42) return event(0);
+        if (y2_lit(program)) scaler.draw(frame, picture, 480, 276);
         if (!wait_until(pts)) return false;
-        decoded_picture = true;
-        last_picture = pts;
         position = pts;
-        if (y2_lit(program)) {
-            scaler.draw(frame, picture, 480, 276);
-            draw();
+        if (y2_lit(program)) draw(true);
+        return true;
+    }
+};
+
+// One MP4 chunk can hold half a second or more of just one track.
+// Keep the other track compressed while finding the next frame we need.
+struct Track {
+    AVStream *stream;
+    Decoder decoder;
+    Samples frame;
+    std::deque<Packet> packets;
+    size_t bytes = 0;
+    int64_t pts = 0;
+    bool ready = false, ended = false;
+
+    explicit Track(AVStream *s) : stream(s) {
+        if (!frame.ptr) throw std::runtime_error("Could not allocate a playback frame");
+        decoder.open(s->codecpar->codec_id, s->codecpar);
+    }
+
+    void queue(AVPacket *packet) {
+        if (packet->size < 0 || packets.size() >= 1024 || bytes + packet->size > 4 * 1024 * 1024)
+            throw std::runtime_error("Audio and video are too far apart in this file");
+        packets.emplace_back();
+        if (!packets.back().ptr) throw std::runtime_error("Not enough memory to buffer video");
+        bytes += packet->size;
+        av_packet_move_ref(packets.back().ptr, packet);
+    }
+
+    void feed() {
+        AVPacket *packet = packets.empty() ? nullptr : packets.front().ptr;
+        int code = avcodec_send_packet(decoder.context, packet);
+        if (code < 0 && code != AVERROR_EOF) throw std::runtime_error("A media packet was damaged");
+        if (packet) {
+            bytes -= packet->size;
+            packets.pop_front();
+        }
+    }
+
+    bool receive(int64_t zero) {
+        int code = avcodec_receive_frame(decoder.context, frame.ptr);
+        if (code == AVERROR(EAGAIN)) return false;
+        if (code == AVERROR_EOF) { ended = true; return true; }
+        if (code < 0) throw std::runtime_error("Video decoding stopped before the end");
+        auto stamp = frame.ptr->best_effort_timestamp;
+        auto time = stamp == AV_NOPTS_VALUE ? pts : av_rescale_q(stamp, stream->time_base, {1, 1000}) - zero;
+        if (time > 21600000 || time - pts > 8000)
+            throw std::runtime_error("The video has unsupported timing");
+        pts = std::max<int64_t>(0, time);
+        ready = true;
+        return true;
+    }
+};
+
+struct Reader {
+    AVFormatContext *input;
+    Player &player;
+    int64_t zero;
+    Packet packet;
+    bool eof = false;
+
+    Reader(AVFormatContext *c, Player &owner) : input(c), player(owner),
+        zero(c->start_time == AV_NOPTS_VALUE ? 0 : c->start_time / 1000) {
+        if (!packet.ptr) throw std::runtime_error("Could not allocate a media packet");
+    }
+
+    bool next(Track &wanted, Track &other) {
+        if (wanted.ready || wanted.ended) return true;
+        while (!wanted.receive(zero)) {
+            while (wanted.packets.empty() && !eof) {
+                if (!player.event(0)) return false;
+                player.deadline = Clock::now() + std::chrono::seconds(3);
+                int code = av_read_frame(input, packet.ptr);
+                if (code < 0) {
+                    if (code != AVERROR_EOF || (input->pb && input->pb->error))
+                        throw std::runtime_error("The file stopped unexpectedly");
+                    eof = true;
+                    break;
+                }
+                if (packet.ptr->flags & AV_PKT_FLAG_CORRUPT) throw std::runtime_error("Incomplete media packet");
+                if (packet.ptr->stream_index == wanted.stream->index) wanted.queue(packet.ptr);
+                else if (packet.ptr->stream_index == other.stream->index) other.queue(packet.ptr);
+                av_packet_unref(packet.ptr);
+            }
+            wanted.feed();
         }
         return true;
     }
@@ -357,56 +466,36 @@ Playback play(y2_program *p, const std::filesystem::path &path, const std::strin
     auto *a = input.context->streams[audio];
     if (v->codecpar->height > 480 || v->codecpar->width > 854)
         throw std::runtime_error("Save this video at 480p or lower");
-    Decoder picture, sound;
-    picture.open(AV_CODEC_ID_H264, v->codecpar);
-    sound.open(AV_CODEC_ID_AAC, a->codecpar);
-    Packet packet;
-    Samples frame;
+    Track picture(v), sound(a);
+    Reader reader(input.context, player);
     Scaler scaler;
-    if (!packet.ptr || !frame.ptr) throw std::runtime_error("The player is out of memory");
+    if (!reader.next(picture, sound) || !reader.next(sound, picture)) return player.result;
+    if (!picture.ready || !sound.ready) throw std::runtime_error("Missing video or audio frames");
     if (!player.open_audio()) return player.result;
-    int64_t zero = input.context->start_time == AV_NOPTS_VALUE ? 0 : input.context->start_time / 1000;
-    int64_t last_audio = 0;
-    auto consume = [&](Decoder &decoder, AVStream *stream, bool visual, AVPacket *in) {
-        int code = avcodec_send_packet(decoder.context, in);
-        if (code < 0 && code != AVERROR_EOF) throw std::runtime_error("A media packet was damaged");
-        while ((code = avcodec_receive_frame(decoder.context, frame.ptr)) >= 0) {
-            const auto ts = frame.ptr->best_effort_timestamp;
-            auto previous = visual ? player.last_picture : last_audio;
-            auto pts = ts == AV_NOPTS_VALUE ? previous : av_rescale_q(ts, stream->time_base, {1, 1000}) - zero;
-            pts = std::max<int64_t>(0, pts);
-            if (pts > 21600000 || pts - previous > 8000)
-                throw std::runtime_error("The video has unsupported timing");
-            bool live = visual ? player.image(*frame.ptr, pts, scaler) : player.sound(*frame.ptr, pts);
-            if (!visual) last_audio = pts;
-            av_frame_unref(frame.ptr);
-            if (!live) return false;
+
+    // Schedule by presentation time, never by the order of chunks in the file.
+    // Reserve space for one 46 ms HE-AAC block in the SDK's 200 ms sound buffer.
+    constexpr int audio_lead = 150;
+    while (picture.ready || sound.ready) {
+        if (!player.event(0)) return player.result;
+        int64_t due = std::max<int64_t>(0, sound.pts - audio_lead);
+        if (sound.ready && (!picture.ready || due <= picture.pts)) {
+            if (!player.wait_until(due)) return player.result;
+            if (player.audio.output && !player.write_audio(player.audio.convert(*sound.frame.ptr)))
+                return player.result;
+            sound.ready = false;
+            if (!reader.next(sound, picture)) return player.result;
+        } else {
+            if (!player.image(*picture.frame.ptr, picture.pts, scaler)) return player.result;
+            picture.ready = false;
+            if (!reader.next(picture, sound)) return player.result;
         }
-        if (code != AVERROR(EAGAIN) && code != AVERROR_EOF)
-            throw std::runtime_error("Video decoding stopped before the end");
-        return true;
-    };
-    int result = 0;
-    while (player.event(0)) {
-        player.deadline = Clock::now() + std::chrono::seconds(3);
-        if ((result = av_read_frame(input.context, packet.ptr)) < 0) break;
-        const int index = packet.ptr->stream_index;
-        bool live = index == video ? consume(picture, v, true, packet.ptr)
-                  : index == audio ? consume(sound, a, false, packet.ptr) : true;
-        av_packet_unref(packet.ptr);
-        if (!live) return player.result;
     }
-    if (player.result != Playback::complete) return player.result;
-    if (result != AVERROR_EOF || (input.context->pb && input.context->pb->error))
-        throw std::runtime_error("The file stopped unexpectedly");
-    if (!consume(picture, v, true, nullptr) || !consume(sound, a, false, nullptr)) return player.result;
-    if (!player.decoded_audio || !player.decoded_picture)
-        throw std::runtime_error("Playback ended before both tracks could be decoded");
     if (player.audio.output) {
         while (int count = player.audio.render(nullptr, 0))
             if (!player.write_audio(count)) return player.result;
     }
-    player.wait_until(std::max(player.last_picture, last_audio) + 230);
+    player.wait_until(std::max(picture.pts, sound.pts) + 230);
     // A muted fallback never counts as a full listen for automatic deletion.
     if (!player.audio.output && player.result == Playback::complete) return Playback::muted;
     return player.result;
