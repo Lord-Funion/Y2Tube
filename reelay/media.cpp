@@ -136,6 +136,26 @@ Json api(const Account &a, const string &path, const Progress &progress,
          const char *method = "GET", const string &body = "") {
     auto r = send(a.base + path, headers(a, "application/json"), method, body, progress,
                   response_limit, nullptr, plain(a.base));
+    // Plex returns 201 when it creates a PIN. Polling and resource discovery
+    // still require 200. Never print the request URL, PIN or response body.
+    const bool plex = a.service == Service::plex;
+    const bool create = plex && path == "/api/v2/pins" && std::strcmp(method, "POST") == 0;
+    const bool poll = plex && path.rfind("/api/v2/pins/", 0) == 0;
+    const bool resources = plex && path.rfind("/api/v2/resources?", 0) == 0;
+    if (create || poll || resources) {
+        const char *stage = create ? "Plex code request" : poll ? "Plex approval check" : "Plex server list";
+        if (r.code != 200 && !(create && r.code == 201)) {
+            const char *next = r.code == 429 ? "Wait a minute and try again." :
+                               poll && r.code == 404 ? "Request a new code." :
+                               r.code >= 500 ? "Plex is unavailable. Try again later." :
+                               "Try signing in again.";
+            throw Error(string(stage) + " failed (HTTP " + std::to_string(r.code) + "). " + next);
+        }
+        auto result = Json::parse(r.body, nullptr, false);
+        if (resources ? !result.is_array() : !result.is_object())
+            throw Error(string(stage) + " returned an invalid response. Try signing in again.");
+        return result;
+    }
     check(r.code);
     return Json::parse(r.body);
 }
@@ -252,7 +272,6 @@ std::vector<Server> finish(const Login &login, const Progress &progress) {
     if (!safe_token(a.token)) throw Error("Invalid Plex session.");
     a.base = cloud(true);
     auto resources = api(a, "/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=0", progress);
-    if (!resources.is_array()) throw Error("Unexpected Plex server list.");
     std::vector<Server> out;
     for (const auto &resource : resources) {
         if (out.size() >= 60) break;

@@ -5,7 +5,7 @@
 Use Y2Linux with program interface 2, Beta 9.3.80 or newer. The build uses [Beta 9.3.81](https://github.com/SchulzCode/Y2Linux/releases/tag/baseline-344).
 
 1. Extract the ZIP for either app or both. Copy the Apps folder to Internal Storage or your SD card. The folders are `Apps/y2tube` and `Apps/reelay`. Each has its own manifest, icon and executable. Move an older installer folder outside Apps before replacing it so you do not mix versions.
-2. Disconnect USB. In **Home → Apps**, choose **Y2Tube 1.6.0 → Update** if already installed or **Install** for a fresh copy. Use **Reelay 1.0.0 → Install** for the second app. Updating keeps your settings and saved files. Removing the installed app erases its data.
+2. Disconnect USB. In **Home → Apps**, choose **Y2Tube 1.6.0 → Update** if already installed or **Install** for a fresh copy. Choose **Reelay 1.0.1 → Update** if upgrading from 1.0.0 or **Install** for your first copy. Updating keeps your settings and saved files. Removing the installed app erases its data.
 3. Select the installed app and choose **Open**. If Apps is hidden, check **Settings → Library → Home Menu**. See the [player guide](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/APPS.md).
 
 If you used Plex or Jellyfin in Y2Tube 1.5.0, your old downloads remain in **Y2Tube → Saved videos**. Reelay has a fresh private data directory. Sign in again there. If you want to clear the old authorizations, use **Forget account** before updating or revoke the old Y2Tube sessions on your servers.

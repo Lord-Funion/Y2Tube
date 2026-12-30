@@ -14,6 +14,8 @@ The two SDK builds produce independent launchers. The package checks verify each
 
 The test builds wrap the SDK sound functions only in the host simulator. Both apps must open 44.1 kHz stereo. A generated one-second test tone exercises mono and stereo input, including 48 kHz resampling. The probe counts accepted frames and checks for nonzero samples on both channels. It also exercises temporary device contention, explicit retry, muted fallback on refusal and disconnection during playback. The latter two must keep the file. The host cannot verify the actual speaker or headphones.
 
+Reelay 1.0.1 tests the HTTP 201 Created response observed on a live Plex PIN request. The test server also returns 200 for compatibility and simulates pending approval, a refused request, an unexpected 201 on polling and successful server discovery. Only creating the PIN accepts 201. Device codes in automated screenshots are fictitious.
+
 ## Earlier combined build
 
 The [1.5.0 CI run](https://github.com/Lord-Funion/Y2Tube/actions/runs/52770575420) builds the ARM player and a separate sanitized host executable. The host imports incomplete, malformed and duplicate-key pairing files before and after a valid pairing. Checks ensure rejected imports issue no requests and leave the existing pairing intact.

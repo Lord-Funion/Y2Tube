@@ -1,8 +1,10 @@
 """Loopback Jellyfin and Plex fixtures for the SDK simulator. No live account data."""
 import json
 import secrets
+from pathlib import Path
 from urllib.parse import parse_qs
 
+APP_VERSION = json.loads((Path(__file__).resolve().parents[1] / "reelay/manifest.json").read_text())["version"]
 JELLY = secrets.token_hex(16)
 CLOUD = secrets.token_urlsafe(21)
 SERVER = secrets.token_urlsafe(21)
@@ -88,9 +90,14 @@ def reply(h, request):
             assert token == SERVER
         if path == "/plex/api/v2/pins":
             assert h.command == "POST"
-            payload = dict(id=223, code="42MN")
+            assert h.headers["X-Plex-Version"] == APP_VERSION
+            code = {"legacy-pin": 200, "unavailable-pin": 503}.get(MODE, 201)
+            payload = dict(id=223, code="42MN", authToken=None, expiresIn=900)
         elif path == "/plex/api/v2/pins/223":
-            payload = dict(authToken=CLOUD)
+            assert h.command == "GET"
+            if MODE == "bad-poll":
+                code = 201
+            payload = dict(id=223, authToken=None if MODE == "legacy-pin" else CLOUD)
         elif path == "/clients/api/v2/resources":
             payload = [dict(name="Media room", provides="server", clientIdentifier=CID, accessToken=SERVER,
                             connections=[dict(uri="http://insecure.invalid"), dict(uri=origin + "/pms")])]
@@ -184,8 +191,19 @@ def exercises(work, drive, pairing, clip, files):
     MODE = "convert"
     drive("converted video without content length", go + "shot 49-convert; " + step)
     assert target.read_bytes() == clip.read_bytes()
-    drive("Plex sign-in and server discovery", plex + "wait 500; shot 50-pin; " + step +
+    # A 201 carrying valid-looking JSON is success only at PIN creation.
+    for MODE in ["legacy-pin", "unavailable-pin", "bad-poll"]:
+        start = len(REQUESTS)
+        poll = "" if MODE == "unavailable-pin" else step
+        drive("Plex pairing " + MODE, plex + "wait 500; " + poll + "shot 50-" + MODE + "; back")
+        expected = [("POST", "/plex/api/v2/pins")]
+        if MODE != "unavailable-pin":
+            expected.append(("GET", "/plex/api/v2/pins/223"))
+        assert REQUESTS[start:] == expected and not px.exists()
+    MODE = "created-pin"
+    drive("Plex 201 Created, approval and server discovery", plex + "wait 500; shot 50-pin; " + step +
           "shot 51-select; " + step + "shot 52-plex")
+    assert (work / "50-pin.ppm").read_bytes() == (work / "50-legacy-pin.ppm").read_bytes()
     auth = json.loads(px.read_text())
     assert auth["token"] == SERVER and CLOUD not in px.read_text()
     assert DEVICES["plex"] != DEVICES["jellyfin"]
