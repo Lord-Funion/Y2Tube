@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
+import media_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "app/build"
@@ -42,6 +43,8 @@ class TLS(BaseHTTPRequestHandler):
 
     def forward(self):
         request = urlsplit(self.path)
+        if media_fixture.reply(self, request):
+            return
         if request.path.startswith(("/youtube/v3/", "/vi/")):
             assert "Authorization" not in self.headers and FAKE_KEY not in self.path
             args = parse_qs(request.query)
@@ -160,6 +163,7 @@ class YoutubeDL:
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     https = ThreadingHTTPServer(("127.0.0.1", 0), TLS)
     https.art = base / "artwork" / (VID + ".jpg")
+    https.clip = clip
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert, key)
     https.socket = ctx.wrap_socket(https.socket, server_side=True)
@@ -356,6 +360,7 @@ def test(work, pairing, clip):
     drive("catalog pages", "wheel 1; select; wheel 1; select; " + TYPE_A +
           "wait 650; wheel 24; select; wait 650; shot 20-page; wheel 3; select; wait 650")
     assert CALLS[-3:] == [("GET", "/y2tube/search", 200)] * 3
+    media_fixture.exercises(work, drive, pairing, clip)
     rows[VID]["duration"] = 21600
     catalog.write_text(json.dumps(rows))
     # A valid top-level ISO BMFF free-space box exercises large transfers without a big fixture.
