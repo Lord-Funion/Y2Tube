@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SchulzCode/Y2Linux
-          ref: 4c38d0622a469f9946e24dee9ccb54312744f25e
+          ref: 13163a0865048508eedd19ff4d5f93bf3ab497e3
           path: Y2Linux
           sparse-checkout: sdk
           persist-credentials: false
@@ -61,6 +61,8 @@ jobs:
           python3 tools/build.py sim --app reelay --shots reelay/build/shots
       - if: matrix.target == 'host'
         run: python3 tests/audio.py
+      - if: matrix.target == 'host'
+        run: python3 tests/controls.py
       - if: matrix.target == 'host'
         run: python3 tests/jellyfin_e2e.py
       - if: matrix.target == 'host'

@@ -179,6 +179,7 @@ Shelf::Shelf(const fs::path &home) : directory(home / "videos") {
     std::error_code ec;
     fs::remove(staging(), ec);
     fs::remove(directory / "metadata.part", ec);
+    fs::remove(directory / "resume.part", ec);
     for (const auto &item : fs::directory_iterator(directory)) {
         const auto file = item.path();
         if (file.extension() == ".mp4" && local_id(file.stem()) &&
@@ -225,9 +226,45 @@ bool Shelf::has(const std::string &id) const {
     return fs::exists(film(id));
 }
 
+// Keep a bad or interrupted progress write independent of the video index.
+// Positions belong to this app, this media ID and this copy of the video.
+int64_t Shelf::resume_ms(const Video &v) const {
+    try {
+        const auto movie = film(v.id);
+        auto path = directory / (v.id + ".resume");
+        if (!fs::is_regular_file(path)) return 0;
+        auto record = Json::parse(bounded_read(path, 512));
+        if (!record.at("ms").is_number_integer() || record.at("bytes") != fs::file_size(movie) ||
+            record.at("id") != v.id || record.at("duration") != v.duration) return 0;
+        auto pos = record.at("ms").get<int64_t>();
+        if (pos >= 1000 && pos < v.duration * 1000LL) return pos;
+    } catch (const std::exception &) { /* A missing or unreadable marker starts at zero. */ }
+    return 0;
+}
+
+void Shelf::remember(const Video &v, int64_t position) const {
+    const auto movie = film(v.id);
+    const auto path = directory / (v.id + ".resume");
+    if (position < 1000 || position >= v.duration * 1000LL) {
+        fs::remove(path);
+        return;
+    }
+    auto data = Json{{"id", v.id}, {"bytes", fs::file_size(movie)}, {"duration", v.duration},
+                     {"ms", position}}.dump();
+    auto stage = directory / "resume.part";
+    RemoveOnExit clean{stage};
+    std::unique_ptr<FILE, int (*)(FILE *)> file(fopen(stage.c_str(), "wb"), fclose);
+    if (!file || fwrite(data.data(), 1, data.size(), file.get()) != data.size() ||
+        fflush(file.get()) || fsync(fileno(file.get())))
+        throw std::runtime_error("Could not save your position. Check free space.");
+    file.reset();
+    fs::rename(stage, path);
+}
+
 void Shelf::remove(const std::string &id) {
     fs::remove(film(id));
     fs::remove(directory / (id + ".json"));
+    fs::remove(directory / (id + ".resume"));
 }
 
 void Shelf::commit(const Saved &s, const fs::path &partial) {
@@ -244,6 +281,7 @@ void Shelf::commit(const Saved &s, const fs::path &partial) {
         fflush(record.get()) != 0 || fsync(fileno(record.get())) != 0)
         throw std::runtime_error("Could not save video metadata");
     record.reset();
+    fs::remove(directory / (v.id + ".resume"));
     fs::rename(partial, output);
     try { fs::rename(stage, directory / (v.id + ".json")); }
     catch (...) { std::error_code ec; fs::remove(output, ec); throw; }

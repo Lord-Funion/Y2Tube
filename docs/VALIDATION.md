@@ -1,5 +1,9 @@
 # Validation
 
+## Physical controls and resume
+
+After building both host apps with Y2TUBE_SIM_TEST=1, run `python3 tests/controls.py`. It drives the SDK volume buttons in menus, during playback and while paused. It checks hold and release, reopens each app to test Resume and Start over, rejects damaged progress records and measures how much audio actually plays after a seek past ten seconds. The two fixtures cover ordinary and fragmented MP4 files. The simulator uses no physical audio output.
+
 ## Original deployment checks
 
 `https://api.lordfunion.dev/y2tube/version` returned HTTP 200 with API v1 using the normal certificate trust store. The plaintext request returned 403. The main site's HTTPS root returned 200 after subdomain creation. cPanel listed the API hostname as AutoSSL Domain Validated. The private worker entry was present in cron and the command completed successfully when run from the hosting shell.

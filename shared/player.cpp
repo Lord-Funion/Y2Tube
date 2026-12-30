@@ -159,15 +159,17 @@ struct Player {
     int duration;
     Playback result = Playback::complete;
     Clock::time_point start = Clock::now(), deadline;
-    int64_t position = 0;
+    Playhead &progress;
+    int64_t next_checkpoint;
     int shown_width = -1, shown_height = -1;
     bool shown_pause = false;
     bool paused = false, redraw = false, clock_started = false;
     Picture picture;
     Audio audio;
 
-    Player(y2_program *p, const std::string &name, int seconds)
-        : program(p), title(name), duration(seconds), deadline(Clock::now() + std::chrono::seconds(5)) {}
+    Player(y2_program *p, const std::string &name, int seconds, Playhead &mark)
+        : program(p), title(name), duration(seconds), deadline(Clock::now() + std::chrono::seconds(5)),
+          progress(mark), next_checkpoint(mark.start_ms + 10000) {}
 
     void draw(bool new_picture = false) {
         if (!y2_lit(program)) return;
@@ -200,7 +202,7 @@ struct Player {
             }
         }
         y2_fill(program, 23, 323, 434, 4, 0x363944);
-        y2_fill(program, 23, 323, static_cast<int>(434 * std::min<int64_t>(position, duration * 1000LL)
+        y2_fill(program, 23, 323, static_cast<int>(434 * std::clamp<int64_t>(progress.position, 0, duration * 1000LL)
             / std::max<int64_t>(1, duration * 1000LL)), 4, 0x6EA0FF);
         if (y2_present(program) < 0) throw std::runtime_error("Display stopped. Your video is still saved.");
     }
@@ -214,6 +216,7 @@ struct Player {
             auto then = Clock::now();
             paused = true;
             draw();
+            progress.checkpoint(progress.position);
             while (result == Playback::complete) {
                 auto next = y2_wait(program, -1);
                 if (next.kind == Y2_END) result = Playback::end;
@@ -230,7 +233,7 @@ struct Player {
     }
 
     bool wait_until(int64_t ms) {
-        if (!clock_started) { start = Clock::now(); clock_started = true; }
+        if (!clock_started) { start = Clock::now() - Ms(progress.start_ms); clock_started = true; }
         while (result == Playback::complete) {
             auto left = std::chrono::duration_cast<Ms>(start + Ms(ms) - Clock::now()).count();
             if (left <= 0) return event(0);
@@ -269,13 +272,13 @@ struct Player {
         return false;
     }
 
-    bool write_audio(int count) {
-        auto progress = Clock::now();
-        for (int sent = 0; sent < count;) {
+    bool write_audio(int count, int skip = 0) {
+        auto last_write = Clock::now();
+        for (int sent = skip; sent < count;) {
             const int n = y2_sound_write(audio.output, audio.data.data() + sent * 2, count - sent);
             if (n < 0) throw std::runtime_error("Audio disconnected. Your video is still saved.");
-            if (n > 0) progress = Clock::now();
-            else if (Clock::now() - progress > std::chrono::seconds(3))
+            if (n > 0) last_write = Clock::now();
+            else if (Clock::now() - last_write > std::chrono::seconds(3))
                 throw std::runtime_error("Audio stopped responding. Your video is still saved.");
             sent += n;
             if (!event(n ? 0 : 4)) return false;
@@ -293,8 +296,12 @@ struct Player {
         if (!picture.pixels.empty() && elapsed() - pts > 42) return event(0);
         if (y2_lit(program)) scaler.draw(frame, picture, 480, 276);
         if (!wait_until(pts)) return false;
-        position = pts;
+        progress.position = pts;
         if (y2_lit(program)) draw(true);
+        if (pts >= next_checkpoint) {
+            progress.checkpoint(pts);
+            next_checkpoint = pts + 10000;
+        }
         return true;
     }
 };
@@ -308,7 +315,7 @@ struct Track {
     std::deque<Packet> packets;
     size_t bytes = 0;
     int64_t pts = 0;
-    bool ready = false, ended = false;
+    bool ready = false, ended = false, first = true;
 
     explicit Track(AVStream *s) : stream(s) {
         if (!frame.ptr) throw std::runtime_error("Could not allocate a playback frame");
@@ -341,8 +348,9 @@ struct Track {
         if (code < 0) throw std::runtime_error("Video decoding stopped before the end");
         auto stamp = frame.ptr->best_effort_timestamp;
         auto time = stamp == AV_NOPTS_VALUE ? pts : av_rescale_q(stamp, stream->time_base, {1, 1000}) - zero;
-        if (time > 21600000 || time - pts > 8000)
+        if (time < -60000 || time > 21600000 || (!first && time - pts > 8000))
             throw std::runtime_error("The video has unsupported timing");
+        first = false;
         pts = std::max<int64_t>(0, time);
         ready = true;
         return true;
@@ -384,6 +392,27 @@ struct Reader {
         return true;
     }
 };
+
+// Seeking jumps to an earlier keyframe. Decode its references without
+// displaying them, advancing both tracks so long GOPs do not fill either queue.
+bool preroll(Reader &reader, Track &picture, Track &sound, int64_t target) {
+    for (;;) {
+        if (!reader.next(picture, sound) || !reader.next(sound, picture)) return false;
+        if (!picture.ready || !sound.ready)
+            throw std::runtime_error("Cannot resume this video. Choose Start over.");
+        const auto &frame = *sound.frame.ptr;
+        if (frame.sample_rate < 8000 || frame.nb_samples <= 0 || frame.nb_samples > 4096)
+            throw std::runtime_error("Invalid audio frame");
+        bool before = sound.pts + int64_t(frame.nb_samples) * 1000 / frame.sample_rate <= target;
+        if (!before && picture.pts >= target) {
+            if (picture.pts - target > 8000 || sound.pts - target > 8000)
+                throw std::runtime_error("Unsupported video timing. Try Start over.");
+            return true;
+        }
+        if (before && (picture.pts >= target || sound.pts <= picture.pts)) sound.ready = false;
+        else picture.ready = false;
+    }
+}
 
 int interrupted(void *opaque) {
     auto &p = *static_cast<Player *>(opaque);
@@ -456,8 +485,8 @@ int inspect_mp4(const std::filesystem::path &path, int seconds, const std::funct
     return v->height;
 }
 
-Playback play(y2_program *p, const std::filesystem::path &path, const std::string &title, int duration) {
-    Player player(p, title, duration);
+Playback play(y2_program *p, const std::filesystem::path &path, const std::string &title, int duration, Playhead &progress) {
+    Player player(p, title, duration, progress);
     Source input;
     input.open(path, interrupted, &player);
     const int video = input.stream(AV_CODEC_ID_H264), audio = input.stream(AV_CODEC_ID_AAC);
@@ -466,11 +495,17 @@ Playback play(y2_program *p, const std::filesystem::path &path, const std::strin
     auto *a = input.context->streams[audio];
     if (v->codecpar->height > 480 || v->codecpar->width > 854)
         throw std::runtime_error("Save this video at 480p or lower");
+    const auto target = progress.start_ms;
+    if (target > 0) {
+        int64_t origin = input.context->start_time == AV_NOPTS_VALUE ? 0 : input.context->start_time / 1000;
+        auto seek = av_rescale_q(origin + target, {1, 1000}, v->time_base);
+        if (av_seek_frame(input.context, video, seek, AVSEEK_FLAG_BACKWARD) < 0)
+            throw std::runtime_error("Cannot seek in this video. Choose Start over.");
+    }
     Track picture(v), sound(a);
     Reader reader(input.context, player);
     Scaler scaler;
-    if (!reader.next(picture, sound) || !reader.next(sound, picture)) return player.result;
-    if (!picture.ready || !sound.ready) throw std::runtime_error("Missing video or audio frames");
+    if (!preroll(reader, picture, sound, target)) return player.result;
     if (!player.open_audio()) return player.result;
 
     // Schedule by presentation time, never by the order of chunks in the file.
@@ -478,11 +513,15 @@ Playback play(y2_program *p, const std::filesystem::path &path, const std::strin
     constexpr int audio_lead = 150;
     while (picture.ready || sound.ready) {
         if (!player.event(0)) return player.result;
-        int64_t due = std::max<int64_t>(0, sound.pts - audio_lead);
+        int64_t due = std::max<int64_t>(target, sound.pts - audio_lead);
         if (sound.ready && (!picture.ready || due <= picture.pts)) {
             if (!player.wait_until(due)) return player.result;
-            if (player.audio.output && !player.write_audio(player.audio.convert(*sound.frame.ptr)))
-                return player.result;
+            if (player.audio.output) {
+                const int count = player.audio.convert(*sound.frame.ptr);
+                const int skip = static_cast<int>(std::min<int64_t>(count,
+                    std::max<int64_t>(0, target - sound.pts) * output_rate / 1000));
+                if (!player.write_audio(count, skip)) return player.result;
+            }
             sound.ready = false;
             if (!reader.next(sound, picture)) return player.result;
         } else {

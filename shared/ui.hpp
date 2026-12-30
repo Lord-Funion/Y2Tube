@@ -301,28 +301,74 @@ protected:
         }
     }
 
+    static std::string timestamp(int64_t ms) {
+        int sec = static_cast<int>(ms / 1000);
+        char buf[24];
+        if (sec >= 3600) snprintf(buf, sizeof(buf), "%d:%02d:%02d", sec / 3600, sec / 60 % 60, sec % 60);
+        else snprintf(buf, sizeof(buf), "%d:%02d", sec / 60, sec % 60);
+        return buf;
+    }
+
     void library() {
         while (!ending) {
             auto saved = shelf.items();
             if (saved.empty()) { message("Saved videos", "Your downloaded videos will appear here."); return; }
             std::vector<y2_item> rows;
             std::vector<std::string> sizes;
-            for (const auto &item : saved) sizes.push_back(size_label(item.bytes));
+            for (const auto &item : saved) {
+                const auto ms = shelf.resume_ms(item.video);
+                sizes.push_back(ms ? "Resume " + timestamp(ms) : size_label(item.bytes));
+            }
             for (size_t i = 0; i < saved.size(); ++i) rows.push_back({saved[i].video.title.c_str(), sizes[i].c_str()});
             auto i = menu("Saved videos", rows);
             if (i < 0) return;
             const auto &v = saved.at(static_cast<size_t>(i)).video;
-            int chosen = menu("Saved video", {{"Play video", nullptr}, {"Delete video", nullptr}});
-            if (chosen == 0) play_saved(v);
-            if (chosen == 1 && confirm("Delete video", v.title.c_str(), "Delete")) shelf.remove(v.id);
+            play_saved(v, true);
         }
     }
 
-    void play_saved(const Video &v) {
-        y2_working(p, "Opening video", -1);
-        const auto result = play(p, shelf.film(v.id), v.title, v.duration);
+    void play_saved(const Video &v, bool library_menu = false) {
+        int64_t start = shelf.resume_ms(v);
+        if (library_menu || start) {
+            auto time = timestamp(start);
+            std::vector<y2_item> options;
+            if (start) options = {{"Resume", time.c_str()}, {"Start over", nullptr}};
+            else options.push_back({"Play video", nullptr});
+            if (library_menu) options.push_back({"Delete video", nullptr});
+            int choice = menu("Saved video", options);
+            if (choice < 0) return;
+            if (library_menu && choice == int(options.size()) - 1) {
+                if (confirm("Delete video", v.title.c_str(), "Delete")) shelf.remove(v.id);
+                return;
+            }
+            if (choice == 1) start = 0;
+        }
+
+        y2_working(p, start ? "Resuming video" : "Opening video", -1);
+        bool failed = false;
+        int64_t stored = -1;
+        auto save = [&](int64_t ms) {
+            if (ms < 0 || ms == stored) return;
+            try {
+                shelf.remember(v, ms);
+                stored = ms;
+                failed = false;
+            } catch (const std::exception &) { failed = true; }
+        };
+        Playhead progress{start, save};
+        Playback result;
+        try {
+            result = play(p, shelf.film(v.id), v.title, v.duration, progress);
+        } catch (...) {
+            save(progress.position);
+            throw;
+        }
         if (result == Playback::end) ending = true;
         if (result == Playback::complete && settings.cleanup) shelf.remove(v.id);
+        else {
+            save(result == Playback::complete || result == Playback::muted ? 0 : progress.position);
+            if (failed && !ending) message("Playback position", "Could not save your position. Check free space.");
+        }
     }
 
 };

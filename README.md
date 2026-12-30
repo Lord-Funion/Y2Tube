@@ -1,11 +1,11 @@
 # Y2Tube and Reelay
 
-Two independent apps for the Innioasis Y2 running Y2Linux and Y2Reborn. Both use the [Y2Linux SDK](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/developer/APP-GUIDE.md) for Beta 9.3.80 or newer. Install either app on its own or use both. Neither requires changes to the firmware.
+Two independent apps for the Innioasis Y2 running Y2Linux and Y2Reborn. Both use the [Y2Linux SDK](https://github.com/SchulzCode/Y2Linux/blob/13163a0865048508eedd19ff4d5f93bf3ab497e3/docs/developer/APP-GUIDE.md) for Beta 9.3.80 or newer. Install either app on its own or use both. Neither requires changes to the firmware.
 
 | Home → Apps | What it does | Installer folder |
 | --- | --- | --- |
-| **Y2Tube 1.6.1** | Search YouTube, browse your authorized catalog, save links and play offline videos | `Apps/y2tube` |
-| **Reelay 1.0.1** | Connect Plex and Jellyfin, browse libraries and download videos | `Apps/reelay` |
+| **Y2Tube 1.7.0** | Search YouTube, browse your authorized catalog, save links and play offline videos | `Apps/y2tube` |
+| **Reelay 1.1.0** | Connect Plex and Jellyfin, browse libraries and download videos | `Apps/reelay` |
 
 ## Reelay
 

@@ -16,7 +16,19 @@ void __real_y2_sound_close(y2_sound *);
 static int opens, closes, frames, left, right;
 static const char *mode;
 
-int __real_y2_present(y2_program *);
+int __real_y2_volume(y2_program *, int);
+int __wrap_y2_volume(y2_program *p, int steps) {
+    int level = __real_y2_volume(p, steps);
+    if (getenv("Y2_TEST_AUDIO") && !strcmp(getenv("Y2_TEST_AUDIO"), "controls") && steps) {
+        assert(steps == -2 || steps == 2);
+        FILE *trace = fopen("volume.txt", "a");
+        assert(trace);
+        fprintf(trace, "%d\n", level);
+        fclose(trace);
+    }
+    return level;
+}
+
 static long long opened_at;
 static int pictures, previous, gap, first_sound = -1, starvation;
 
@@ -26,7 +38,7 @@ static long long now(void) {
     return (long long)time.tv_sec * 1000 + time.tv_nsec / 1000000;
 }
 
-int __wrap_y2_present(y2_program *p) {
+void test_display_flip(void) {
     if (mode && !strcmp(mode, "pacing") && !closes) {
         int elapsed = (int)(now() - opened_at);
         if (pictures && elapsed - previous > gap) gap = elapsed - previous;
@@ -35,7 +47,6 @@ int __wrap_y2_present(y2_program *p) {
         // Model the synchronous page flip, plus a one-off slow display.
         usleep(pictures == 30 ? 125000 : 12000);
     }
-    return __real_y2_present(p);
 }
 
 static void report(void) {

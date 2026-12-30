@@ -5,7 +5,7 @@ To modify and relink, use the app sources and tools/build.py as described
 in docs/DEVICE.md. You can modify the library for your own use and reverse
 engineer the program to debug such modifications.
 
-The Y2Linux SDK C library (SchulzCode/Y2Linux, baseline-344) and
+The Y2Linux SDK C library (SchulzCode/Y2Linux, 13163a0865048508eedd19ff4d5f93bf3ab497e3) and
 JSON for Modern C++ (Copyright 2013 - 2025 Niels Lohmann) are under
 the MIT license reproduced in LICENSE.txt.
 The SDK font has a separate notice in LICENSE-DejaVu.txt.

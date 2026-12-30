@@ -71,7 +71,7 @@ def prepare(arm, sdk, project):
     audio_test = ""
     if test_flag:
         shutil.copyfile(ROOT / "tests/audio_probe.c", project / "audio_probe.c")
-        audio_test = "-Wl,--wrap=y2_sound_open,--wrap=y2_sound_write,--wrap=y2_sound_close,--wrap=y2_present"
+        audio_test = "-Wl,--wrap=y2_sound_open,--wrap=y2_sound_write,--wrap=y2_sound_close,--wrap=y2_volume"
     for name in ("gcc", "g++"):
         wrapper = work / name
         wrapper.write_text(f'''#!/bin/sh
@@ -79,7 +79,7 @@ set -eu
 for arg do
     if [ "$arg" = "-c" ]; then exec {prefix}{name} {test_flag} "$@"; fi
 done
-exec {prefix}{name} "$@" {audio_test} -Wl,--start-group "$VIDEO_LIBS"/lib*/lib*.a -Wl,--end-group -lm -latomic
+exec {prefix}{name} "$@" {audio_test} -Wl,--wrap=y2_wait,--wrap=y2_present -Wl,--start-group "$VIDEO_LIBS"/lib*/lib*.a -Wl,--end-group -lm -latomic
 ''')
         wrapper.chmod(0o755)
     return {**os.environ, "Y2_CC" if arm else "CC": str(work / "gcc"),

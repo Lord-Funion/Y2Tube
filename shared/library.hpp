@@ -37,6 +37,8 @@ public:
     uint64_t used() const;
     uint64_t room() const;
     bool has(const std::string &id) const;
+    int64_t resume_ms(const Video &) const;
+    void remember(const Video &, int64_t position) const;
     void remove(const std::string &id);
     void commit(const Saved &, const fs::path &partial);
     fs::path staging() const;

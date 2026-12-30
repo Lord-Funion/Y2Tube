@@ -2,10 +2,10 @@
 
 ## Install or update
 
-Use Y2Linux with program interface 2, Beta 9.3.80 or newer. The build uses [Beta 9.3.81](https://github.com/SchulzCode/Y2Linux/releases/tag/baseline-344).
+Use Y2Linux with program interface 2, Beta 9.3.80 or newer. The build uses the [Y2Linux SDK](https://github.com/SchulzCode/Y2Linux/tree/13163a0865048508eedd19ff4d5f93bf3ab497e3/sdk) with support for the volume buttons.
 
 1. Extract the ZIP for either app or both. Copy the Apps folder to Internal Storage or your SD card. The folders are `Apps/y2tube` and `Apps/reelay`. Each has its own manifest, icon and executable. Move an older installer folder outside Apps before replacing it so you do not mix versions.
-2. Disconnect USB. In **Home → Apps**, choose **Y2Tube 1.6.1 → Update** if already installed or **Install** for a fresh copy. Choose **Reelay 1.0.1 → Update** if upgrading from 1.0.0 or **Install** for your first copy. Updating keeps your settings and saved files. Removing the installed app erases its data.
+2. Disconnect USB. In **Home → Apps**, choose **Y2Tube 1.7.0 → Update** if already installed or **Install** for a fresh copy. Choose **Reelay 1.1.0 → Update** if upgrading from an earlier version or **Install** for your first copy. Updating keeps your settings and saved files. Removing the installed app erases its data.
 3. Select the installed app and choose **Open**. If Apps is hidden, check **Settings → Library → Home Menu**. See the [player guide](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/APPS.md).
 
 If you used Plex or Jellyfin in Y2Tube 1.5.0, your old downloads remain in **Y2Tube → Saved videos**. Reelay has a fresh private data directory. Sign in again there. If you want to clear the old authorizations, use **Forget account** before updating or revoke the old Y2Tube sessions on your servers.
@@ -32,7 +32,9 @@ For an eligible video, the app prefers an original MP4. It can request server co
 
 ### Offline storage and accounts
 
-Reelay holds up to 128 videos or 512 MiB. Each video may be up to 256 MiB and six hours long. Y2Tube has its own library with the same limits. Use H.264 with AAC mono or stereo, up to 854 × 480. Keep the app open during transfers. **Back** cancels a transfer. **Saved videos** works offline. Turn off **Settings → Delete after playback** to retain videos after they finish.
+Reelay holds up to 128 videos or 512 MiB. Each video may be up to 256 MiB and six hours long. Y2Tube has its own library with the same limits. Use H.264 with AAC mono or stereo, up to 854 × 480. Keep the app open during transfers. **Back** cancels a transfer. **Saved videos** works offline. Choose **Resume** to continue at the time shown beside a partially watched video, or **Start over** to watch from the beginning. Each app saves your position privately on the player every ten seconds and when you pause, stop or leave the app. Finishing or deleting a video clears its position. A video stopped in the first second starts at the beginning next time.
+
+ Turn off **Settings → Delete after playback** to retain videos after they finish.
 
 Use **Change server or account** to reconnect. **Forget account** clears the local login and that service's queued transfers. It leaves saved videos intact. Revoke the device from your server or account separately if needed. The app never sends Jellyfin or Plex tokens to the paired Y2Tube server.
 
@@ -105,13 +107,15 @@ Use **Search → Search catalog** or **Search → Open catalog link** to find a 
 
 The library can hold up to 128 videos or 512 MiB, subject to available space. Y2Tube reserves 64 MiB for the device. Each video must be six hours or shorter and available as a compatible MP4 no larger than 256 MiB. Select a preferred 240p, 360p or 480p cap in Settings.
 
-**Saved videos** works offline. The player decodes H.264/AAC locally with a statically linked subset of FFmpeg. Play pauses or resumes. Back stops and keeps the file. Natural completion releases the file before the optional deletion. The default is to delete it. Manual deletion requires confirmation.
+**Saved videos** works offline. Choose **Resume** to continue at the time shown beside a partially watched video, or **Start over** to watch from the beginning. Each app saves your position privately on the player every ten seconds and when you pause, stop or leave the app. Finishing or deleting a video clears its position. A video stopped in the first second starts at the beginning next time.
+
+The player decodes H.264/AAC locally with a statically linked subset of FFmpeg. Play pauses or resumes. Back stops and keeps the file. Natural completion releases the file before the optional deletion. The default is to delete it. Manual deletion requires confirmation.
 
 For Reborn's built-in player, use a computer to put a separate authorized MP4 in **Internal Storage → Videos**. After scanning, open **Home → Videos**. The [SDK](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/developer/PROGRAMS.md) gives apps read-only access to shared media and no command to launch Reborn with a private file. Y2Tube never deletes the copy in Videos.
 
 ## Sound in both apps
 
-The player converts AAC to 44.1 kHz, 16-bit stereo before opening the SDK output. This matches the [Y2 playback driver](https://github.com/SchulzCode/Y2Linux/blob/4c38d0622a469f9946e24dee9ccb54312744f25e/kernel/audio/mt6582-afe.c#L28-L42). Existing compatible MP4s need no changes. Y2Linux selects the available output. The app does not change system volume or force speaker playback.
+The player converts AAC to 44.1 kHz, 16-bit stereo before opening the SDK output. This matches the [Y2 playback driver](https://github.com/SchulzCode/Y2Linux/blob/4c38d0622a469f9946e24dee9ccb54312744f25e/kernel/audio/mt6582-afe.c#L28-L42). Existing compatible MP4s need no changes. Y2Linux selects the available output. The side buttons adjust the Y2 app volume in two-point steps. Hold either button to repeat. A small meter shows the level during playback, while paused and in menus. The app never forces speaker playback.
 
 When sound is busy the player retries briefly. If opening still fails, note the exact message and number and choose **Retry audio**, **Play muted** or **Go back**. Muted playback keeps the download even if automatic deletion is enabled. If headphones disconnect during playback, playback stops and the download stays saved.
 
@@ -121,7 +125,9 @@ On Ubuntu 24.04 with a clean checkout of this branch, run
 
 ```sh
 sudo apt-get install git python3 gcc g++ make g++-arm-linux-gnueabihf libcurl4-openssl-dev libasound2-dev pkg-config libsdl2-dev
-git clone --depth 1 --branch baseline-344 https://github.com/SchulzCode/Y2Linux.git Y2Linux
+git init Y2Linux
+git -C Y2Linux fetch --depth 1 https://github.com/SchulzCode/Y2Linux.git 13163a0865048508eedd19ff4d5f93bf3ab497e3
+git -C Y2Linux checkout --detach FETCH_HEAD
 python3 tools/build.py pack
 python3 tools/build.py pack --app reelay
 python3 tools/build.py sim
