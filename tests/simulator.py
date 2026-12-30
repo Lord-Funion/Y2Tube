@@ -43,6 +43,8 @@ class TLS(BaseHTTPRequestHandler):
 
     def forward(self):
         request = urlsplit(self.path)
+        if request.path.startswith("/jfactual/") and hasattr(self.server, "jellyfin"):
+            return self.server.jellyfin.forward(self)
         if media_fixture.reply(self, request):
             return
         if request.path.startswith(("/youtube/v3/", "/vi/")):
@@ -178,6 +180,7 @@ class YoutubeDL:
 
 
 def test(work, pairing, clip):
+    shutil.copytree(ROOT / "app/assets", work / "assets")
     data = work / "data"
     data.mkdir()
     files = work / "files/internal"
@@ -339,7 +342,6 @@ def test(work, pairing, clip):
     drive("light channel view", "shot 30-home-light; select; wait 650; wheel 2; shot 31-light; "
           "select; wait 1100; shot 32-uploads-light")
     TLS.legacy = True
-    (work / "assets").mkdir()
     shortcuts = [dict(id=cid, name=creators[cid], alias=alias, count=count)
                  for (alias, cid), count in zip(aliases.items(), [1284, 31, 91])]
     (work / "assets/channels.json").write_text(json.dumps(dict(api_url=pairing["api_url"],
