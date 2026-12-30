@@ -1,10 +1,7 @@
 __pycache__/
 *.pyc
-/backend/config.json
-/backend/catalog.json
-/backend/state/
-/backend/originals/
-/backend/artwork/
-/native/target/
-*.mp4
-*.part
+/reelay/build/
+/Y2Linux/
+/Y2Reborn/
+/shots/
+/check/

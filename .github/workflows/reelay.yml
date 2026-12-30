@@ -1,0 +1,48 @@
+name: Reelay store checks
+on:
+  push:
+    branches: [store/reelay]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Linux
+          ref: a61e69322f657ecfd9ba5c545c37427837bd93f7
+          sparse-checkout: sdk
+          path: Y2Linux
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SchulzCode/Y2Reborn
+          ref: cb78cbfe7f7c82a03374211ccb81b9fbc35c5f38
+          sparse-checkout: tools/apps
+          path: Y2Reborn
+          persist-credentials: false
+      - name: Validate submission source and manifest
+        run: |
+          PYTHONPATH=Y2Reborn/tools/apps python3 -c "from pathlib import Path; import app_source as s; print(s.manifest(s.read_folder(Path('reelay'))))"
+      - name: Install ARM compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y --no-install-recommends g++-arm-linux-gnueabihf
+      - name: Check for the player
+        run: python3 Y2Linux/sdk/y2app check reelay
+      - name: Exercise the simulator
+        run: python3 Y2Linux/sdk/y2app sim reelay --shots shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reelay-screens
+          path: shots
+          if-no-files-found: error
+          retention-days: 5
