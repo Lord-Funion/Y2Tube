@@ -554,7 +554,7 @@ void Shelf::commit(const Saved &s, const fs::path &partial) {
     const auto stage = directory / "metadata.part";
     RemoveOnExit clean{stage};
     const auto raw = Json{{"video", video}, {"bytes", s.bytes}, {"height", s.height}}.dump();
-    std::unique_ptr<FILE, decltype(&fclose)> record(fopen(stage.c_str(), "wb"), fclose);
+    std::unique_ptr<FILE, int (*)(FILE *)> record(fopen(stage.c_str(), "wb"), fclose);
     if (!record || fwrite(raw.data(), 1, raw.size(), record.get()) != raw.size() ||
         fflush(record.get()) != 0 || fsync(fileno(record.get())) != 0)
         throw std::runtime_error("Could not save video metadata");
@@ -777,7 +777,7 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
         const int actual_height = j.at("height").get<int>();
         if (!bytes || bytes > room || actual_height < 1 || actual_height > height)
             throw std::runtime_error("Video exceeds the requested resolution or available storage");
-        std::unique_ptr<FILE, decltype(&fclose)> output(fopen(partial.c_str(), "w+b"), fclose);
+        std::unique_ptr<FILE, int (*)(FILE *)> output(fopen(partial.c_str(), "w+b"), fclose);
         if (!output) throw std::runtime_error("Could not open temporary storage");
         constexpr uint64_t chunk = 8u << 20;
         const bool split = bytes > chunk && j.value("part_bytes", uint64_t(0)) == chunk;

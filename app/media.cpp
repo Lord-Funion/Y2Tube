@@ -246,7 +246,7 @@ std::vector<Server> finish(const Login &login, const Progress &progress) {
     std::vector<Server> out;
     for (const auto &resource : resources) {
         if (out.size() >= 60) break;
-        if (text(resource,"provides").find("server") == string::npos ||
+        if (text(resource, "provides").find("server") == string::npos ||
             !resource.contains("connections") || !resource["connections"].is_array()) continue;
         auto token = resource.value("accessToken", Json(nullptr));
         if (!token.is_string() || !safe_token(token.get<string>())) continue;
@@ -254,10 +254,15 @@ std::vector<Server> finish(const Login &login, const Progress &progress) {
         auto label = text(resource, "name", 150);
         if (!id_ok(machine) || label.empty()) continue;
         Server server{{Service::plex, {}, a.device, token.get<string>(), machine, machine, label}, {}};
-        for (const auto &c : resource["connections"]) {
-            auto uri = clean_base(text(c, "uri", 512));
-            if (!plain(uri) && valid_base(uri) && server.urls.size() < 8)
-                server.urls.push_back(uri);
+        // Prefer local links, then remote connections, and use Plex relay last.
+        for (int priority : {0, 1, 2}) {
+            for (const auto &c : resource["connections"]) {
+                int rank = c.value("relay", false) ? 2 : c.value("local", false) ? 0 : 1;
+                if (rank != priority) continue;
+                auto uri = clean_base(text(c, "uri", 512));
+                if (!plain(uri) && valid_base(uri) && server.urls.size() < 8)
+                    server.urls.push_back(uri);
+            }
         }
         if (!server.urls.empty()) out.push_back(std::move(server));
     }
@@ -494,7 +499,7 @@ void download(y2_program *p, const Video &v, const File &file, Shelf &shelf, con
         fs::path path;
         ~Cleanup() { std::error_code ec; fs::remove(path, ec); }
     } cleanup{path};
-    std::unique_ptr<FILE, decltype(&fclose)> output(fopen(path.c_str(), "wb"), fclose);
+    std::unique_ptr<FILE, int (*)(FILE *)> output(fopen(path.c_str(), "wb"), fclose);
     if (!output) throw Error("Cannot open temporary file.");
     auto update = [&](uint64_t done, uint64_t total) {
         if (!total) total = file.size;

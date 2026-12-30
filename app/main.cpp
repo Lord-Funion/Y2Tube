@@ -256,7 +256,7 @@ private:
 
     void server_library(const media::Account &a) {
         struct Level { std::string id, title; int offset, cursor; };
-        std::vector<Level> stack{{"", media::name(a.service), 0, 0}};
+        std::vector<Level> stack{{"", "Libraries", 0, 0}};
         while (!ending && !cancelled && !stack.empty()) {
             auto &level = stack.back();
             auto items = media::browse(a, level.id, level.offset, [&](uint64_t, uint64_t) {
@@ -852,12 +852,12 @@ private:
         y2_keep_awake(p, true);
         try {
             const Status report = [&](const char *label, int percent, int wait) {
-                    if (cancelled && std::string_view(label) == "Closing server job") {
-                        if (y2_wait(p, 0).kind == Y2_END) ending = true;
-                        return !ending;
-                    }
-                    return status(label, percent, wait);
-                };
+                if (cancelled && std::string_view(label) == "Closing server job") {
+                    if (y2_wait(p, 0).kind == Y2_END) ending = true;
+                    return !ending;
+                }
+                return status(label, percent, wait);
+            };
             if (task.remote.path.empty()) Client(settings).download(task.video, task.height, shelf, report, ending);
             else media::download(p, task.video, task.remote, shelf, report);
         } catch (...) {

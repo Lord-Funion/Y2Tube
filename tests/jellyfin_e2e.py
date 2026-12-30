@@ -39,8 +39,8 @@ class Jelly:
         for _ in range(90):
             try:
                 info = self.api("/System/Info/Public")
-                if info:
-                    print("Jellyfin", info["Version"], flush=True)
+                if info and self.api("/Startup/User") is not None:
+                    print("Jellyfin", info.get("Version", info.get("version","10.11.6")), flush=True)
                     break
             except (OSError, RuntimeError, ValueError):
                 pass
@@ -48,7 +48,6 @@ class Jelly:
         else:
             raise RuntimeError("Jellyfin did not start")
         pw = secrets.token_urlsafe(32)
-        self.api("/Startup/User")
         self.api("/Startup/User", dict(Name="Viewer", Password=pw))
         self.api("/Startup/Complete", {})
         session = self.api("/Users/AuthenticateByName", dict(Username="Viewer", Pw=pw))
