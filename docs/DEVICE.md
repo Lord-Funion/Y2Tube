@@ -1,16 +1,18 @@
-# Y2Tube on the Y2
+# Y2Tube and Reelay on the Y2
 
 ## Install or update
 
 Use Y2Linux with program interface 2, Beta 9.3.80 or newer. The build uses [Beta 9.3.81](https://github.com/SchulzCode/Y2Linux/releases/tag/baseline-344).
 
-1. Extract the Y2Tube ZIP on a computer. Copy its Apps folder onto Internal Storage or an SD card. Check for `Apps/y2tube/manifest.json`. An installer folder can also have a version suffix.
-2. Disconnect USB. In **Home → Apps**, choose the Y2Tube entry on storage. Check the version and choose **Install** or **Update**. Update preserves settings and app data. Remove erases them. Get Apps is the separate store.
-3. Choose the installed Y2Tube entry and select **Open**. If Apps is hidden, check **Settings → Library → Home Menu**. See the [player guide](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/APPS.md).
+1. Extract the ZIP for either app or both. Copy the Apps folder to Internal Storage or your SD card. The folders are `Apps/y2tube` and `Apps/reelay`. Each has its own manifest, icon and executable. Move an older installer folder outside Apps before replacing it so you do not mix versions.
+2. Disconnect USB. In **Home → Apps**, choose **Y2Tube 1.6.0 → Update** if already installed or **Install** for a fresh copy. Use **Reelay 1.0.0 → Install** for the second app. Updating keeps your settings and saved files. Removing the installed app erases its data.
+3. Select the installed app and choose **Open**. If Apps is hidden, check **Settings → Library → Home Menu**. See the [player guide](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/APPS.md).
 
-## Media servers
+If you used Plex or Jellyfin in Y2Tube 1.5.0, your old downloads remain in **Y2Tube → Saved videos**. Reelay has a fresh private data directory. Sign in again there. If you want to clear the old authorizations, use **Forget account** before updating or revoke the old Y2Tube sessions on your servers.
 
-From **Media servers**, choose **Plex** or **Jellyfin**. You can use both without configuring a YouTube key or a Y2Tube catalog. Each service remembers one account and server. Sign-ins are stored in the app's private data. The server's own account permissions still apply.
+## Reelay
+
+Choose **Plex** or **Jellyfin** directly on the Reelay home screen. Each service remembers one account and server. The two services share Reelay’s queue and offline library. Reelay works independently of the YouTube key and catalog. Your server's access rules still apply.
 
 ### Plex
 
@@ -18,11 +20,11 @@ From **Media servers**, choose **Plex** or **Jellyfin**. You can use both withou
 2. Choose your server from the list and select **Browse libraries**. The app tries secure local connections first. A server must advertise a reachable HTTPS address. If your server address changes, use **Change server or account** to discover it again.
 3. Choose a movie or open a show, season and episode. Select downloads the file. Next adds it to the queue.
 
-Plex uses the [device PIN and resource discovery flow](https://developer.plex.tv/pms/). The account token is used for discovery. Y2Tube stores the selected server token locally. It requests a download from the server and respects download restrictions. Put a compatible single-part MP4 version in Plex if a title only has larger or unsupported versions. Y2Tube can select an existing compatible version, including a separate smaller rendition. It does not invoke the Plex transcoder.
+Plex uses the [device PIN and resource discovery flow](https://developer.plex.tv/pms/). The account token is used for discovery. Reelay stores the selected server token locally. It requests a download from the server and respects download restrictions. Put a compatible single-part MP4 version in Plex if a title only has larger or unsupported versions. Reelay can select an existing compatible version, including a separate smaller rendition. It does not invoke the Plex transcoder.
 
 ### Jellyfin
 
-1. Enable [Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/) on your server. Choose **Jellyfin**, enter its address, including any base path, and choose **Done**. To prefill the keyboard, put just the address in `Y2Tube-jellyfin.txt` at the top of Internal Storage. This file needs no password or key.
+1. Enable [Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/) on your server. Choose **Jellyfin**, enter its address, including any base path, and choose **Done**. To prefill the keyboard, put just the address in `Reelay-jellyfin.txt` at the top of Internal Storage. This file needs no password or key. The old Y2Tube-jellyfin.txt address file still works if the new file is absent.
 2. Use HTTPS with a trusted certificate. For a server on a trusted home network, a private IPv4 address such as `http://192.168.1.20:8096` also works after a warning. HTTP exposes the session token and video to anyone who can observe the connection.
 3. In a signed-in Jellyfin client, go to **Profile → Quick Connect**, enter the displayed code and authorize it. On the Y2 select **Browse libraries**. Use Select to download or Next to queue.
 
@@ -30,11 +32,11 @@ For an eligible video, the app prefers an original MP4. It can request server co
 
 ### Offline storage and accounts
 
-All sources share the 256 MiB per video, six-hour, 512 MiB library and 128-video limits. Use H.264 with AAC mono or stereo, up to 854 × 480. Keep the app open during transfers. **Back** cancels a transfer. **Saved videos** works offline. Turn off **Settings → Delete after playback** to retain videos after they finish.
+Reelay holds up to 128 videos or 512 MiB. Each video may be up to 256 MiB and six hours long. Y2Tube has its own library with the same limits. Use H.264 with AAC mono or stereo, up to 854 × 480. Keep the app open during transfers. **Back** cancels a transfer. **Saved videos** works offline. Turn off **Settings → Delete after playback** to retain videos after they finish.
 
 Use **Change server or account** to reconnect. **Forget account** clears the local login and that service's queued transfers. It leaves saved videos intact. Revoke the device from your server or account separately if needed. The app never sends Jellyfin or Plex tokens to the paired Y2Tube server.
 
-## Browse channels
+## Browse channels in Y2Tube
 
 Open **Channels** from the first line of the home screen. The list comes from the paired catalog, so you can browse without a public YouTube search key. Counts reflect indexed videos. File size, permission and format checks still apply at download time.
 
@@ -58,7 +60,7 @@ Use **Previous** and **Next** to move left and right. Tap **Back** to move up or
 
 **Shift** switches between one capital letter, caps lock and lowercase. **123**, **#+=**, **àé** and **abc** switch pages. **Del** erases one character. Use the wheel to navigate lists once the keyboard closes.
 
-The app adapts the [Reborn keyboard](https://github.com/SchulzCode/Y2Reborn/blob/ddbfa71794ea81dc20a306635d8ad5f17654935d/crates/reborn-ui/src/keyboard.rs) for Y2Linux app buttons and fonts. **Settings → Theme** switches between Reborn and Reborn Light. The SDK does not expose the active shell skin or a system keyboard dialog. Y2Tube saves its own choice.
+The app adapts the [Reborn keyboard](https://github.com/SchulzCode/Y2Reborn/blob/ddbfa71794ea81dc20a306635d8ad5f17654935d/crates/reborn-ui/src/keyboard.rs) for Y2Linux app buttons and fonts. **Settings → Theme** switches between Reborn and Reborn Light. The SDK does not expose the active shell skin or a system keyboard dialog. Each app saves its own choice.
 
 ## Public YouTube search
 
@@ -86,7 +88,7 @@ See [YouTube terms](https://www.youtube.com/t/terms), [Google privacy policy](ht
 
 ## Private catalog and playback
 
-Version 1.5 requires `api_url` and `token` together. The app starts with no default destination. An incomplete import leaves a working pairing unchanged. Check the address of any pairing previously imported on 1.4. If a token was paired with the wrong server, replace it at the issuing server and import a complete pairing file.
+Y2Tube 1.5 and later require `api_url` and `token` together. The app starts with no default destination. An incomplete import leaves a working pairing unchanged. Check the address of any pairing previously imported on 1.4. If a token was paired with the wrong server, replace it at the issuing server and import a complete pairing file.
 
 Place a private `Y2Tube-settings.json` in the root of Internal Storage or the SD card. Import it from **Settings → Pairing file from Internal Storage** or **Pairing file from SD card**. Remove this setup file from shared storage after pairing. Its token is separate from the Google key. If you run the catalog, see [hosting](HOSTING.md) for token issuance and permitted entries.
 
@@ -107,6 +109,12 @@ The library can hold up to 128 videos or 512 MiB, subject to available space. Y2
 
 For Reborn's built-in player, use a computer to put a separate authorized MP4 in **Internal Storage → Videos**. After scanning, open **Home → Videos**. The [SDK](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/developer/PROGRAMS.md) gives apps read-only access to shared media and no command to launch Reborn with a private file. Y2Tube never deletes the copy in Videos.
 
+## Sound in both apps
+
+The player converts AAC to 44.1 kHz, 16-bit stereo before opening the SDK output. This matches the [Y2 playback driver](https://github.com/SchulzCode/Y2Linux/blob/4c38d0622a469f9946e24dee9ccb54312744f25e/kernel/audio/mt6582-afe.c#L28-L42). Existing compatible MP4s need no changes. Y2Linux selects the available output. The app does not change system volume or force speaker playback.
+
+When sound is busy the player retries briefly. If opening still fails, note the exact message and number and choose **Retry audio**, **Play muted** or **Go back**. Muted playback keeps the download even if automatic deletion is enabled. If headphones disconnect during playback, playback stops and the download stays saved.
+
 ## Build and relink
 
 On Ubuntu 24.04 with a clean checkout of this branch, run
@@ -115,7 +123,9 @@ On Ubuntu 24.04 with a clean checkout of this branch, run
 sudo apt-get install git python3 gcc g++ make g++-arm-linux-gnueabihf libcurl4-openssl-dev libasound2-dev pkg-config libsdl2-dev
 git clone --depth 1 --branch baseline-344 https://github.com/SchulzCode/Y2Linux.git Y2Linux
 python3 tools/build.py pack
+python3 tools/build.py pack --app reelay
 python3 tools/build.py sim
+python3 tools/build.py sim --app reelay
 ```
 
-The ZIP appears under `app/build/`. The build downloads hash-pinned nlohmann/json and FFmpeg sources. The SDK drives compilation and packaging. To change or relink the decoder, modify the extracted `.deps/arm/ffmpeg-9.0.2` sources after the first build and rerun pack. The build runs make and links the archives again. The source archive and notices accompany the CI artifacts. No compiler, separate FFmpeg installation, Python or Deno is needed on the Y2.
+The ZIP files appear under `app/build/` and `reelay/build/`. The build script combines each app’s own source files with the player, library, transport and controls from `shared/`. The build downloads hash-pinned nlohmann/json and FFmpeg sources. The SDK drives compilation and packaging. To change or relink the decoder, modify the extracted `.deps/arm/ffmpeg-9.0.2` sources after the first build and rerun pack. The build runs make and links the archives again. The source archive and notices accompany the CI artifacts. No compiler, separate FFmpeg installation, Python or Deno is needed on the Y2.

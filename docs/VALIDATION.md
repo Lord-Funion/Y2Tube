@@ -8,7 +8,13 @@ The authenticated health endpoint reported Python 3.11.18, SQLite 3.54.1, Deno 2
 
 The server's status API showed the job's queued, running and ready states. PHP sent all 8,998,072 bytes. FFprobe identified the file as a 130.403-second H.264/AAC MP4 at 640 × 360. The DELETE request removed the ready cache file. A separate job moved from running to cancelling to cancelled, and its file endpoint returned 409. The downloaded video and deployment credentials are excluded from source control.
 
-## Standalone app
+## Separate apps
+
+The two SDK builds produce independent launchers. The package checks verify each manifest, icon, asset list and executable, and reject service endpoints from the other app. The host suite uses separate program IDs and private directories. It checks that Reelay makes no catalog requests, preserves the Y2Tube pairing, remembers its own theme and stores only its own accounts. The upgrade test plays a sample Plex download saved in the old Y2Tube format, then checks that the copy in Reelay is untouched.
+
+The test builds wrap the SDK sound functions only in the host simulator. Both apps must open 44.1 kHz stereo. A generated one-second test tone exercises mono and stereo input, including 48 kHz resampling. The probe counts accepted frames and checks for nonzero samples on both channels. It also exercises temporary device contention, explicit retry, muted fallback on refusal and disconnection during playback. The latter two must keep the file. The host cannot verify the actual speaker or headphones.
+
+## Earlier combined build
 
 The [1.5.0 CI run](https://github.com/Lord-Funion/Y2Tube/actions/runs/52770575420) builds the ARM player and a separate sanitized host executable. The host imports incomplete, malformed and duplicate-key pairing files before and after a valid pairing. Checks ensure rejected imports issue no requests and leave the existing pairing intact.
 
@@ -22,7 +28,11 @@ The [1.4.0 build and simulator run](https://github.com/Lord-Funion/Y2Tube/action
 php -l backend/public/index.php
 python3 -m unittest discover -s backend/tests -v
 python3 tools/build.py pack
+python3 tools/build.py pack --app reelay
+python3 tests/packages.py
 Y2TUBE_SIM_TEST=1 python3 tools/build.py sim --shots app/build/shots
+Y2TUBE_SIM_TEST=1 python3 tools/build.py sim --app reelay --shots reelay/build/shots
+python3 tests/audio.py
 python3 tests/simulator.py
 ```
 

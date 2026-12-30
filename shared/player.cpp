@@ -1,4 +1,5 @@
 #include "player.hpp"
+#include "y2ui.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -11,6 +12,7 @@ extern "C" {
 
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -19,7 +21,9 @@ namespace tube {
 namespace {
 using Clock = std::chrono::steady_clock;
 using Ms = std::chrono::milliseconds;
-constexpr int rate = 48000;
+// Y2Linux mt6582_hw accepts only 44.1 kHz S16_LE stereo. Convert AAC
+// here instead of relying on an optional format converter in the output.
+constexpr int output_rate = 44100;
 constexpr int pixel_limit = 854 * 480;
 
 struct Decoder {
@@ -105,7 +109,7 @@ struct Source {
 struct Audio {
     SwrContext *resample = nullptr;
     y2_sound *output = nullptr;
-    std::vector<int16_t> data = std::vector<int16_t>(8192 * 2);
+    std::vector<int16_t> data;
     int input_rate = 0, input_channels = 0, input_format = -1;
     ~Audio() {
         if (output) y2_sound_close(output);
@@ -120,7 +124,7 @@ struct Audio {
             input_channels = channels.nb_channels;
             input_format = frame.format;
             if (input_rate < 8000 || input_rate > 96000 || input_channels < 1 || input_channels > 2 ||
-                swr_alloc_set_opts2(&resample, &stereo, AV_SAMPLE_FMT_S16, rate, &channels,
+                swr_alloc_set_opts2(&resample, &stereo, AV_SAMPLE_FMT_S16, output_rate, &channels,
                     static_cast<AVSampleFormat>(input_format), input_rate, 0, nullptr) < 0 ||
                 swr_init(resample) < 0)
                 throw std::runtime_error("This audio format is unavailable");
@@ -129,8 +133,16 @@ struct Audio {
             frame.format != input_format || frame.nb_samples > 4096)
             throw std::runtime_error("The audio format changed during playback");
         const uint8_t *input[] = {frame.extended_data[0], input_channels == 2 ? frame.extended_data[1] : nullptr};
+        return render(input, frame.nb_samples);
+    }
+
+    int render(const uint8_t **input, int samples) {
+        const int frames = swr_get_out_samples(resample, samples);
+        if (frames < 0 || frames > 32768) throw std::runtime_error("Unexpected audio buffer size");
+        if (!frames) return 0;
+        data.resize(static_cast<size_t>(frames) * 2);
         auto *target = reinterpret_cast<uint8_t *>(data.data());
-        int count = swr_convert(resample, &target, 8192, input, frame.nb_samples);
+        int count = swr_convert(resample, &target, frames, input, samples);
         if (count < 0) throw std::runtime_error("Could not convert the video's audio");
         return count;
     }
@@ -143,7 +155,7 @@ struct Player {
     Playback result = Playback::complete;
     Clock::time_point start = Clock::now(), deadline;
     int64_t position = 0, last_picture = 0;
-    bool decoded_picture = false, paused = false, redraw = false, clock_started = false;
+    bool decoded_audio = false, decoded_picture = false, paused = false, redraw = false, clock_started = false;
     Picture picture;
     Audio audio;
 
@@ -161,8 +173,9 @@ struct Player {
         y2_fill(program, 23, 323, 434, 4, 0x363944);
         y2_fill(program, 23, 323, static_cast<int>(434 * std::min<int64_t>(position, duration * 1000LL)
             / std::max<int64_t>(1, duration * 1000LL)), 4, 0x6EA0FF);
-        y2_text_sized(program, 23, 332, paused ? "Play to resume     Back to stop" :
-            "Play to pause     Back to stop", 0xB4B8C2, Y2_SMALL);
+        const char *controls = paused ? "Play to resume     Back to stop" : "Play to pause     Back to stop";
+        y2_text_sized(program, 23, 332, controls, 0xB4B8C2, Y2_SMALL);
+        if (!audio.output) y2_text_sized(program, 391, 332, "Muted", 0xFFCC70, Y2_SMALL);
         y2_present(program);
     }
 
@@ -200,18 +213,54 @@ struct Player {
         return false;
     }
 
-    bool sound(const AVFrame &frame, int64_t pts) {
-        if (!wait_until(std::max<int64_t>(0, pts - 105))) return false;
-        if (!audio.output) audio.output = y2_sound_open(program, rate, 2);
-        if (!audio.output) throw std::runtime_error("Audio is unavailable. Check the output");
-        const int count = audio.convert(frame);
+    // Resolve the output before starting the picture clock. Never reopen a
+    // disconnected headphone stream on the speaker during playback.
+    bool open_audio() {
+        while (result == Playback::complete) {
+            int why = 0;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                errno = 0;
+                audio.output = y2_sound_open(program, output_rate, 2);
+                if (audio.output) return true;
+                why = errno;
+                if (attempt == 2 || (why != EBUSY && why != EAGAIN && why != EINTR && why != ENODEV)) break;
+                const auto until = Clock::now() + Ms(180 * (attempt + 1));
+                while (Clock::now() < until) if (!event(25)) return false;
+            }
+            const char *reason = "Audio unavailable";
+            if (why == EBUSY || why == EAGAIN) reason = "Audio in use";
+            if (why == EACCES || why == EPERM) reason = "Audio permission denied";
+            if (why == ENODEV || why == ENOENT) reason = "No audio device";
+            if (why == EINVAL) reason = "Audio format refused";
+            if (why == ENOSYS) reason = "Audio library missing";
+            const auto title = std::string(reason) + (why ? " (" + std::to_string(why) + ")" : "");
+            const y2_item choices[] = {{"Retry audio", nullptr}, {"Play muted", "Keep video"}, {"Go back", nullptr}};
+            int choice = y2_menu(program, title.c_str(), choices, 3, 0);
+            if (choice == 0) continue;
+            if (choice == 1) return true;
+            result = choice == Y2_MUST_END ? Playback::end : Playback::stopped;
+        }
+        return false;
+    }
+
+    bool write_audio(int count) {
+        auto progress = Clock::now();
         for (int sent = 0; sent < count;) {
             const int n = y2_sound_write(audio.output, audio.data.data() + sent * 2, count - sent);
-            if (n < 0) throw std::runtime_error("The audio output was disconnected");
+            if (n < 0) throw std::runtime_error("Audio disconnected. Your video is still saved.");
+            if (n > 0) progress = Clock::now();
+            else if (Clock::now() - progress > std::chrono::seconds(3))
+                throw std::runtime_error("Audio stopped responding. Your video is still saved.");
             sent += n;
             if (!event(n ? 0 : 12)) return false;
         }
         return true;
+    }
+
+    bool sound(const AVFrame &frame, int64_t pts) {
+        if (!wait_until(std::max<int64_t>(0, pts - 105))) return false;
+        decoded_audio = true;
+        return !audio.output || write_audio(audio.convert(frame));
     }
 
     bool image(const AVFrame &frame, int64_t pts, Scaler &scaler) {
@@ -315,6 +364,7 @@ Playback play(y2_program *p, const std::filesystem::path &path, const std::strin
     Samples frame;
     Scaler scaler;
     if (!packet.ptr || !frame.ptr) throw std::runtime_error("The player is out of memory");
+    if (!player.open_audio()) return player.result;
     int64_t zero = input.context->start_time == AV_NOPTS_VALUE ? 0 : input.context->start_time / 1000;
     int64_t last_audio = 0;
     auto consume = [&](Decoder &decoder, AVStream *stream, bool visual, AVPacket *in) {
@@ -350,9 +400,15 @@ Playback play(y2_program *p, const std::filesystem::path &path, const std::strin
     if (result != AVERROR_EOF || (input.context->pb && input.context->pb->error))
         throw std::runtime_error("The file stopped unexpectedly");
     if (!consume(picture, v, true, nullptr) || !consume(sound, a, false, nullptr)) return player.result;
-    if (!player.audio.output || !player.decoded_picture)
+    if (!player.decoded_audio || !player.decoded_picture)
         throw std::runtime_error("Playback ended before both tracks could be decoded");
+    if (player.audio.output) {
+        while (int count = player.audio.render(nullptr, 0))
+            if (!player.write_audio(count)) return player.result;
+    }
     player.wait_until(std::max(player.last_picture, last_audio) + 230);
+    // A muted fallback never counts as a full listen for automatic deletion.
+    if (!player.audio.output && player.result == Playback::complete) return Playback::muted;
     return player.result;
 }
 }

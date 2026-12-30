@@ -14,6 +14,6 @@ struct Picture {
 };
 Picture preview(const std::string &jpeg);
 int inspect_mp4(const std::filesystem::path &, int seconds, const std::function<bool()> &keep_going);
-enum class Playback { complete, stopped, end };
+enum class Playback { complete, muted, stopped, end };
 Playback play(y2_program *, const std::filesystem::path &, const std::string &title, int duration);
 }

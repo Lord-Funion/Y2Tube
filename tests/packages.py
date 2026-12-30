@@ -13,7 +13,7 @@ for folder, name, assets, forbidden in [
     assert manifest["id"] == manifest["exec"] == name
     assert {path.name for path in (app / "assets").iterdir()} == assets
     binary = (app / name).read_bytes()
-    assert manifest["name"].encode() in binary
+    assert manifest["name"].encode() in binary and b"Y2_TEST_AUDIO" not in binary
     assert all(pattern not in binary for pattern in forbidden)
     assert (app / "icon.png").read_bytes() == (root / folder / "icon.png").read_bytes()
     print("Verified independent launcher package", name)

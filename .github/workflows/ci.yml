@@ -60,6 +60,8 @@ jobs:
           python3 tools/build.py sim --shots app/build/shots
           python3 tools/build.py sim --app reelay --shots reelay/build/shots
       - if: matrix.target == 'host'
+        run: python3 tests/audio.py
+      - if: matrix.target == 'host'
         run: python3 tests/jellyfin_e2e.py
       - if: matrix.target == 'host'
         run: python3 tests/simulator.py
