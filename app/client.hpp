@@ -15,7 +15,7 @@ constexpr uint64_t file_limit = 256u << 20;
 constexpr uint64_t shelf_limit = 512u << 20;
 
 struct Settings {
-    std::string api = "https://api.lordfunion.dev/y2tube";
+    std::string api;
     std::string token;
     int quality = 360;
     bool cleanup = true;
@@ -81,6 +81,7 @@ public:
     fs::path film(const std::string &id) const;
     std::vector<Saved> items() const;
     uint64_t used() const;
+    uint64_t room() const;
     bool has(const std::string &id) const;
     void remove(const std::string &id);
     void commit(const Saved &, const fs::path &partial);

@@ -251,6 +251,53 @@ Picture preview(const std::string &jpeg) {
     return output;
 }
 
+// Fragmented conversions can end cleanly at a fragment boundary without delivering
+// the whole movie. Check the actual packets in both tracks against the source runtime.
+int inspect_mp4(const std::filesystem::path &path, int seconds, const std::function<bool()> &keep_going) {
+    Source input;
+    input.open(path, nullptr, nullptr);
+    const int video = input.stream(AV_CODEC_ID_H264), audio = input.stream(AV_CODEC_ID_AAC);
+    if (video < 0 || audio < 0) throw std::runtime_error("Expected H.264 video and AAC sound.");
+    const auto *v = input.context->streams[video]->codecpar;
+    const auto *a = input.context->streams[audio]->codecpar;
+    if (v->width < 1 || v->width > 854 || v->height < 1 || v->height > 480 ||
+        a->ch_layout.nb_channels < 1 || a->ch_layout.nb_channels > 2 ||
+        a->sample_rate < 8000 || a->sample_rate > 96000)
+        throw std::runtime_error("Choose a stereo MP4 up to 854 x 480.");
+    int64_t last[2] = {}, first[2] = {INT64_MAX, INT64_MAX};
+    Packet packet;
+    if (!packet.ptr) throw std::runtime_error("Could not allocate a media packet.");
+    int result, count = 0;
+    while ((result = av_read_frame(input.context, packet.ptr)) == 0) {
+        const auto &pkt = *packet.ptr;
+        if (pkt.flags & AV_PKT_FLAG_CORRUPT) throw std::runtime_error("Incomplete media packet.");
+        if (pkt.stream_index == video || pkt.stream_index == audio) {
+            auto pos = pkt.pts == AV_NOPTS_VALUE ? pkt.dts : pkt.pts;
+            auto base = input.context->streams[pkt.stream_index]->time_base;
+            int track = pkt.stream_index == video ? 0 : 1;
+            if (pos != AV_NOPTS_VALUE) {
+                int64_t start = av_rescale_q(pos, base, {1, 1000});
+                int64_t len = av_rescale_q(pkt.duration, base, {1, 1000});
+                if (start < -60000 || start > 21660000 || len < 0 || len > 21600000)
+                    throw std::runtime_error("Invalid video timestamps.");
+                first[track] = std::min(first[track], start);
+                last[track] = std::max(last[track], start + len);
+            }
+        }
+        av_packet_unref(packet.ptr);
+        if (++count % 256 == 0 && !keep_going()) throw std::runtime_error("Cancelled");
+    }
+    if (result != AVERROR_EOF || (input.context->pb && input.context->pb->error))
+        throw std::runtime_error("Could not read the complete file.");
+    for (int i : {0, 1}) {
+        auto span = last[i] - first[i];
+        if (first[i] == INT64_MAX || span < seconds * 1000 - std::min(2000, seconds * 200) ||
+            span > seconds * 1000 + 5000)
+            throw std::runtime_error("Download did not match the video duration.");
+    }
+    return v->height;
+}
+
 Playback play(y2_program *p, const std::filesystem::path &path, const std::string &title, int duration) {
     Player player(p, title, duration);
     Source input;

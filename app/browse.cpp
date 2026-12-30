@@ -137,6 +137,14 @@ void icon(y2_program *p, int index, int x, int y, uint32_t ink) {
             int h = 5 * s, a = -4 * s;
             stroke(-10, h, a - 3, h); stroke(a + 3, h, 10, h); circle(a, h, 3);
         }
+        break;
+    case 6:
+        for (int row : {-10, 1}) {
+            stroke(-10, row, 10, row); stroke(10, row, 10, row+8);
+            stroke(10, row+8, -10, row+8); stroke(-10, row+8, -10, row);
+            stroke(-6, row+4, -5, row+4);
+        }
+        break;
     }
     auto pixels = y2_pixels(p);
     for (int j = 0; j < 28; ++j) for (int k = 0; k < 28; ++k) {

@@ -1,12 +1,14 @@
 #include "client.hpp"
 #include "browse.hpp"
 #include "player.hpp"
+#include "media.hpp"
 #include "reborn.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 #include <string_view>
@@ -25,7 +27,24 @@ std::string clip(const std::string &text, int width, y2_size size) {
     return text.substr(0, y2_text_fit(text.c_str(), width - y2_text_width("…", size), size)) + "…";
 }
 
-struct Task { Video video; int height; };
+struct Task { Video video; int height; media::File remote{}; };
+
+// Dimensions and pixel order match tools/icons.cjs and y2_image.
+void badge(y2_program *p, int which, int x, int y, bool small = false) {
+    static std::vector<uint32_t> marks[3];
+    auto &pixels = marks[which];
+    if (pixels.empty()) {
+        const char *paths[] = {"assets/y2tube.bgra", "assets/jellyfin.bgra", "assets/plex.bgra"};
+        std::ifstream input(paths[which], std::ios::binary);
+        pixels.resize(28 * 28 + 60 * 60);
+        if (!input.read(reinterpret_cast<char *>(pixels.data()), pixels.size() * 4)) {
+            pixels.clear();
+            return;
+        }
+    }
+    const int size = small ? 28 : 60;
+    y2_image(p, x, y, size, size, pixels.data() + (small ? 0 : 28 * 28));
+}
 
 class App {
     y2_program *p;
@@ -59,7 +78,7 @@ public:
                 case 1: find_videos(); break;
                 case 2: library(); break;
                 case 3: downloads(); break;
-                case 4: search(true); break;
+                case 4: servers(); break;
                 case 5: preferences(); break;
                 default: return;
                 }
@@ -86,7 +105,9 @@ private:
                 const std::string right = count > shown
                     ? std::to_string(selected + 1) + " / " + std::to_string(count) : note;
                 int edge = 464 - y2_text_width(right.c_str(), Y2_SMALL);
-                line(16, (38 - y2_line_height(Y2_NORMAL)) / 2, clip(title, edge - 28, Y2_NORMAL), ink);
+                if (main_menu) badge(p, 0, 16, 5, true);
+                const int left_title = main_menu ? 53 : 16;
+                line(left_title, (38 - y2_line_height(Y2_NORMAL)) / 2, clip(title, edge - left_title - 12, Y2_NORMAL), ink);
                 line(edge, (38 - y2_line_height(Y2_SMALL)) / 2, right, dim, Y2_SMALL);
                 for (int i = first; i < std::min(count, first + shown); ++i) {
                     const auto &item = items[i];
@@ -98,7 +119,7 @@ private:
                         line(x, y + (step - y2_line_height(Y2_SMALL)) / 2, detail, dim, Y2_SMALL);
                         limit = x - 12;
                     }
-                    if (main_menu) browse::icon(p, i, 36, y + 26, i == selected ? accent : dim);
+                    if (main_menu) browse::icon(p, i == 4 ? 6 : i, 36, y + 26, i == selected ? accent : dim);
                     const int left = main_menu ? 62 : 24;
                     line(left, y + (step - y2_line_height(Y2_NORMAL)) / 2,
                          clip(item.label, limit - left, Y2_NORMAL), ink);
@@ -158,7 +179,7 @@ private:
         const auto count = std::to_string(saved.size()), waiting = std::to_string(queue.size());
         return menu("Y2Tube", {
             {"Channels", nullptr}, {"Search", "YouTube / Catalog"}, {"Saved videos", count.c_str()},
-            {"Download queue", waiting.c_str()}, {"Open catalog link", "ID or URL"},
+            {"Download queue", waiting.c_str()}, {"Media servers", "Jellyfin / Plex"},
             {"Settings", valid_token(settings.token) ? "" : "Pair device"}
         }, selected, budget, true);
     }
@@ -197,6 +218,197 @@ private:
         return !ending && !cancelled;
     }
 
+    int choose_service(int selected) {
+        const auto jelly = media::load(p, media::Service::jellyfin);
+        const auto plex = media::load(p, media::Service::plex);
+        const char *titles[] = {"Y2Tube", "Jellyfin", "Plex"};
+        const std::string captions[] = {"Search, links and catalog",
+            jelly.token.empty() ? "Sign in with Quick Connect" : jelly.label,
+            plex.token.empty() ? "Link your Plex account" : plex.label};
+        for (bool draw = true; !ending;) {
+            if (draw && y2_lit(p)) {
+                box(0, 0, 480, 360, night);
+                line(19, 10, "Media servers", ink);
+                for (int i = 0; i < 3; ++i) {
+                    const int y = 50 + 88 * i;
+                    if (i == selected) rounded(p, 10, y, 460, 83, 15, active);
+                    badge(p, i, 24, y + 11);
+                    line(103, y + 11, titles[i], ink);
+                    line(104, y + 45, clip(captions[i], 322, Y2_SMALL), dim, Y2_SMALL);
+                    line(440, y + 23, "›", i == selected ? accent : dim);
+                }
+                box(20, 321, 440, 1, active);
+                line(20, 328, "Select   Open", dim, Y2_SMALL);
+                line(363, 328, "Back   Exit", dim, Y2_SMALL);
+                y2_present(p);
+            }
+            auto e = y2_wait(p, -1);
+            draw = e.kind == Y2_REDRAW;
+            if (e.kind == Y2_END) ending = true;
+            if (e.kind == Y2_RELEASED && e.button == Y2_BACK) break;
+            if (e.kind != Y2_PRESSED) continue;
+            if (e.button == Y2_SELECT) return selected;
+            if (e.button == Y2_WHEEL_ON && selected < 2) { ++selected; draw = true; }
+            if (e.button == Y2_WHEEL_BACK && selected > 0) { --selected; draw = true; }
+        }
+        return -1;
+    }
+
+    void server_library(const media::Account &a) {
+        struct Level { std::string id, title; int offset, cursor; };
+        std::vector<Level> stack{{"", media::name(a.service), 0, 0}};
+        while (!ending && !cancelled && !stack.empty()) {
+            auto &level = stack.back();
+            auto items = media::browse(a, level.id, level.offset, [&](uint64_t, uint64_t) {
+                return status("Loading library", -1, 0);
+            });
+            std::vector<y2_item> rows;
+            for (const auto &item : items.entries) rows.push_back({item.title.c_str(), item.note.c_str()});
+            if (items.more) rows.push_back({"More results", "Next page"});
+            if (level.offset) rows.push_back({"Previous page", nullptr});
+            if (rows.empty()) {
+                message("Media servers", "No videos in this folder.");
+                stack.pop_back();
+                continue;
+            }
+            while (!ending && !cancelled) {
+                int selected = menu(level.title.c_str(), rows, level.cursor, media::name(a.service));
+                if (selected < 0) { stack.pop_back(); break; }
+                level.cursor = selected;
+                if (selected >= static_cast<int>(items.entries.size())) {
+                    level.offset += (items.more && selected == static_cast<int>(items.entries.size())) ? 24 : -24;
+                    level.cursor = 0;
+                    break;
+                }
+                const auto &item = items.entries[selected];
+                if (item.folder) {
+                    if (stack.size() >= 16) throw std::runtime_error("Too many nested folders.");
+                    stack.push_back({item.id, item.title, 0, 0});
+                    break;
+                }
+                try {
+                    const Progress check = [&](uint64_t, uint64_t) { return status("Opening video", -1, 0); };
+                    auto m = media::movie(a, item, settings.quality, check);
+                    Picture thumb;
+                    try { thumb = preview(media::thumbnail(a, m, check)); }
+                    catch (const std::exception &) { /* Artwork is optional. */ }
+                    if (!ending && !cancelled) details(m.video, true, &thumb, &m.file);
+                } catch (const Json::exception &) {
+                    if (!cancelled) message(media::name(a.service), "Missing or invalid video information.");
+                } catch (const std::exception &e) {
+                    if (!cancelled) message(media::name(a.service), e.what());
+                }
+                cancelled = false;
+            }
+        }
+    }
+
+    std::vector<media::Server> await_code(const media::Login &login) {
+        const bool plex = login.pending.service == media::Service::plex;
+        auto deadline = Clock::now() + std::chrono::minutes(plex ? 14 : 4);
+        auto poll = Clock::now() + std::chrono::seconds(4);
+        for (bool draw = true; !ending && !cancelled;) {
+            if (draw && y2_lit(p)) {
+                box(0, 0, 480, 360, night);
+                badge(p, plex ? 2 : 1, 210, 22);
+                reborn::center(p, 240, 111, plex ? "Link Plex" : "Jellyfin Quick Connect", ink, Y2_NORMAL);
+                reborn::center(p, 240, 150, plex ? "On your phone, open plex.tv/link" :
+                    "In Jellyfin, open Profile → Quick Connect", dim, Y2_SMALL);
+                rounded(p, 72, 180, 336, 68, 14, active);
+                std::string spaced;
+                for (char c : login.code) { if (!spaced.empty()) spaced += "  "; spaced += c; }
+                reborn::center(p, 240, 214, spaced, ink, Y2_NORMAL);
+                reborn::center(p, 240, 276, "Waiting for approval", accent, Y2_SMALL);
+                box(20, 319, 440, 1, active);
+                line(20, 327, "Select   Check now", dim, Y2_SMALL);
+                line(336, 327, "Back   Cancel", dim, Y2_SMALL);
+                y2_present(p);
+            }
+            auto e = y2_wait(p, 200);
+            draw = e.kind == Y2_REDRAW;
+            if (e.kind == Y2_END) { ending = true; break; }
+            if (e.kind == Y2_RELEASED && e.button == Y2_BACK) break;
+            if (Clock::now() >= deadline) throw std::runtime_error("Code expired. Please sign in again.");
+            if (Clock::now() < poll && !(e.kind == Y2_PRESSED && e.button == Y2_SELECT)) continue;
+            auto choices = media::finish(login, [&](uint64_t, uint64_t) {
+                auto event = y2_wait(p, 0);
+                if (event.kind == Y2_END) ending = true;
+                if (event.kind == Y2_RELEASED && event.button == Y2_BACK) cancelled = true;
+                if (event.kind == Y2_REDRAW) draw = true;
+                return !ending && !cancelled;
+            });
+            if (!choices.empty()) return choices;
+            poll = Clock::now() + std::chrono::seconds(4);
+        }
+        return {};
+    }
+
+    void clear_queue(media::Service service) {
+        queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const Task &q) {
+            return !q.remote.path.empty() && q.remote.service == service;
+        }), queue.end());
+    }
+
+    void sign_in(media::Service service, const media::Account &previous) {
+        char address[321] = {};
+        if (service == media::Service::jellyfin) {
+            const auto base = previous.base.empty() ? media::jelly_address(p) : previous.base;
+            std::snprintf(address, sizeof(address), "%s", base.c_str());
+            if (!enter("Jellyfin server URL", address, sizeof(address))) return;
+            std::string url = address;
+            while (!url.empty() && url.back() == '/') url.pop_back();
+            if (!media::valid_base(url)) throw std::runtime_error("Use HTTPS or a private LAN IP with a port.");
+            if (url.compare(0, 7, "http://") == 0 &&
+                !confirm("Unencrypted connection", "HTTP exposes your Jellyfin login token and videos to this network. Use only on a trusted home network.", "Use HTTP")) return;
+        }
+        const Progress check = [&](uint64_t, uint64_t) { return status("Connecting to server", -1, 0); };
+        auto login = media::begin(p, service, address, check);
+        auto choices = await_code(login);
+        if (choices.empty() || ending || cancelled) return;
+        int index = 0;
+        if (service == media::Service::plex) {
+            std::vector<y2_item> rows;
+            for (auto &server : choices) rows.push_back({server.account.label.c_str(), "HTTPS"});
+            index = menu("Choose Plex server", rows);
+            if (index < 0) return;
+        }
+        status_label.clear();
+        auto account = media::connect(choices.at(index), check);
+        if (ending || cancelled) return;
+        media::save(p, account);
+        clear_queue(service);
+    }
+
+    void servers() {
+        int index = 1;
+        while (!ending) {
+            index = choose_service(index);
+            if (index < 0) return;
+            if (!index) { find_videos(); continue; }
+            auto service = index == 1 ? media::Service::jellyfin : media::Service::plex;
+            while (!ending) {
+                auto current = media::load(p, service);
+                if (current.token.empty()) {
+                    sign_in(service, current);
+                    if (ending || cancelled || media::load(p, service).token.empty()) break;
+                    continue;
+                }
+                auto action = menu(media::name(service), {{"Browse libraries", current.label.c_str()},
+                    {"Change server or account", nullptr}, {"Forget account", nullptr}});
+                if (action < 0) break;
+                if (action == 0) server_library(current);
+                if (action == 1) sign_in(service, current);
+                if (action == 2 && confirm("Forget account", "Remove this login and its queued items from the Y2? Saved videos will stay.", "Forget")) {
+                    media::forget(p, service);
+                    clear_queue(service);
+                    break;
+                }
+                cancelled = false;
+            }
+            cancelled = false;
+        }
+    }
+
     void key_settings() {
         const auto action = menu("YouTube search key", {
             {"Import from Internal Storage", nullptr}, {"Forget search key", nullptr}
@@ -213,9 +425,10 @@ private:
     void find_videos() {
         const auto action = menu("Search", {
             {"Search YouTube", nullptr}, {"Search catalog", "Offline downloads"},
-            {"Saved links", "YouTube"}
+            {"Saved links", "YouTube"}, {"Open catalog link", "ID or URL"}
         });
         if (action < 0) return;
+        if (action == 3) { search(true); return; }
         if (action == 1) { search(false); return; }
         if (key.empty()) key_settings();
         if (ending || key.empty()) return;
@@ -538,7 +751,8 @@ private:
         }
     }
 
-    void channel_details(const Video &v, const Picture &thumb, const char *duration, bool saved) {
+    void channel_details(const Video &v, const Picture &thumb, const char *duration, bool saved,
+                         const media::File *remote) {
         box(0, 0, 480, 360, night);
         line(21, 11, clip(v.channel, 420, Y2_SMALL), accent, Y2_SMALL);
         auto title = v.title;
@@ -551,10 +765,13 @@ private:
             title.erase(0, fits);
             if (!title.empty() && title[0] == ' ') title.erase(0, 1);
         }
-        if (thumb.pixels.empty()) rounded(p, 20, 114, 192, 108, 10, card);
-        else y2_image(p, 20, 114, thumb.width, thumb.height, thumb.pixels.data());
+        rounded(p, 20, 114, 192, 108, 10, card);
+        if (!thumb.pixels.empty()) y2_image(p, 116 - thumb.width / 2, 168 - thumb.height / 2,
+                                            thumb.width, thumb.height, thumb.pixels.data());
+        else if (remote) badge(p, remote->service == media::Service::plex ? 2 : 1, 86, 138);
         line(235, 136, duration, ink, Y2_SMALL);
-        line(235, 169, saved ? "Saved on this Y2" : "256 MiB limit", dim, Y2_SMALL);
+        line(235, 169, saved ? "Saved on this Y2" : !remote ? "256 MiB limit" :
+             remote->size ? size_label(remote->size) : "Jellyfin conversion", dim, Y2_SMALL);
         rounded(p, 15, 239, 450, 51, 14, active);
         browse::icon(p, saved ? 2 : 3, 43, 264, accent);
         line(69, 264 - y2_line_height(Y2_NORMAL) / 2, saved ? "Play saved video" : "Download video", ink);
@@ -565,7 +782,8 @@ private:
         y2_present(p);
     }
 
-    void details(const Video &v, bool channel_view = false, const Picture *existing = nullptr) {
+    void details(const Video &v, bool channel_view = false, const Picture *existing = nullptr,
+                 const media::File *remote = nullptr) {
         Picture thumb = existing ? *existing : Picture{};
         if (v.thumbnail && !channel_view) {
             const Progress progress = [&](uint64_t, uint64_t) { return status("Loading video details", -1, 0); };
@@ -575,6 +793,7 @@ private:
         if (ending || cancelled) { cancelled = false; return; }
         const int height = quality_for(v, settings.quality);
         const bool saved = shelf.has(v.id);
+        const Task task{v, height, remote ? *remote : media::File{}};
         char duration[48];
         if (v.duration >= 3600)
             snprintf(duration, sizeof(duration), "%d:%02d:%02d  /  %dp max", v.duration / 3600,
@@ -590,7 +809,7 @@ private:
                 }
             }
             if (draw && y2_lit(p) && channel_view) {
-                channel_details(v, thumb, duration, saved);
+                channel_details(v, thumb, duration, saved, remote);
             } else if (draw && y2_lit(p)) {
                 header();
                 const int left = thumb.pixels.empty() ? 22 : 225;
@@ -615,14 +834,14 @@ private:
             if (e.kind != Y2_PRESSED) continue;
             if (e.button == Y2_SELECT) {
                 if (saved) play_saved(v);
-                else download({v, height});
+                else download(task);
                 return;
             }
             if (!saved && e.button == Y2_NEXT) {
                 if (std::any_of(queue.begin(), queue.end(), [&](const Task &q) { return q.video.id == v.id; }))
                     message("Download queue", "This video is already queued.");
                 else if (queue.size() >= queue_limit) message("Download queue", "The queue is full.");
-                else { queue.push_back({v, height}); message("Download queue", "Added to the queue."); }
+                else { queue.push_back(task); message("Download queue", "Added to the queue."); }
                 return;
             }
         }
@@ -632,14 +851,15 @@ private:
         status_label.clear();
         y2_keep_awake(p, true);
         try {
-            Client(settings).download(task.video, task.height, shelf,
-                [&](const char *label, int percent, int wait) {
+            const Status report = [&](const char *label, int percent, int wait) {
                     if (cancelled && std::string_view(label) == "Closing server job") {
                         if (y2_wait(p, 0).kind == Y2_END) ending = true;
                         return !ending;
                     }
                     return status(label, percent, wait);
-                }, ending);
+                };
+            if (task.remote.path.empty()) Client(settings).download(task.video, task.height, shelf, report, ending);
+            else media::download(p, task.video, task.remote, shelf, report);
         } catch (...) {
             y2_keep_awake(p, false);
             if (cancelled) { cancelled = false; return false; }

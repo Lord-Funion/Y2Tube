@@ -205,13 +205,26 @@ def test(work, pairing, clip):
                   for i in range((row * 480 + x) * 3, (row * 480 + x + w) * 3, 12)}
         assert len(colors) > 300, (name, len(colors))
 
+    # A token must never inherit a default server or a previously paired endpoint.
+    setup.write_text(json.dumps({"token": secrets.token_urlsafe(32)}))
+    drive("unbound credential on first install", "wheel 5; select; select; shot 43-no-origin")
+    assert not settings.exists() and not CALLS
+    setup.write_text(json.dumps(pairing))
     drive("pairing and restart", "wheel 5; select; select; shot paired")
     assert json.loads(settings.read_text()) == pairing
+    for bad in [dict(token=secrets.token_urlsafe(32)), dict(api_url=pairing["api_url"]),
+                dict(pairing, api_url=""), dict(pairing, api_url="https://user@invalid.test/y2tube")]:
+        setup.write_text(json.dumps(bad))
+        drive("reject incomplete pairing on upgrade", "wheel 5; select; select")
+        assert json.loads(settings.read_text()) == pairing and not CALLS
+    setup.write_text('{"api_url":"https://bad.test/y2tube",' + json.dumps(pairing)[1:])
+    drive("reject conflicting destinations", "wheel 5; select; select")
+    assert json.loads(settings.read_text()) == pairing and not CALLS
     setup.unlink()
     (videos / "download.part").write_bytes(b"abandoned")
     unrelated = videos / "family.mp4"
     unrelated.write_bytes(b"unrelated")
-    drive("direct ID", "wheel 4; select; shot 17-keyboard; play; " + "select; " * 11 + DONE + "wait 750; shot direct")
+    drive("direct ID", "wheel 1; select; wheel 3; select; shot 17-keyboard; play; " + "select; " * 11 + DONE + "wait 750; shot direct")
     assert ("GET", "/y2tube/info", 200) in CALLS
     assert not (videos / "download.part").exists() and unrelated.exists()
     colorful("direct", 20, 79, 192, 108)
@@ -316,7 +329,8 @@ def test(work, pairing, clip):
     assert BROWSE[-1][1] == {"channel": [list(creators)[2]], "offset": ["0"]}
     assert [item[1]["offset"] for item in BROWSE[-4:]] == [["0"], ["24"], ["0"], ["0"]]
     assert not any(path == "/y2tube/download" for _, path, _ in CALLS[requests:])
-    drive("light theme", "wheel 5; select; wheel 6; select; shot 18-light; back; wheel -1; select; shot 19-light-keys")
+    drive("light theme", "wheel 5; select; wheel 6; select; shot 18-light; back; wheel -1; select; "
+          "shot 44-light-servers; back; wheel -3; select; wheel 3; select; shot 19-light-keys")
     assert json.loads(settings.read_text())["light_theme"]
     drive("light channel view", "shot 30-home-light; select; wait 650; wheel 2; shot 31-light; "
           "select; wait 1100; shot 32-uploads-light")

@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "media.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <sys/statvfs.h>
@@ -38,25 +40,39 @@ std::string human_text(const Json &j, const char *key, size_t limit) {
     return value;
 }
 
-Video parse_video(const Json &j) {
+// Local media IDs have a distinct namespace. Catalog requests still require bare IDs.
+bool local_id(const std::string &id) {
+    return bare_id(id) || (id.size() > 11 && id.size() <= 145 &&
+        (id.compare(0, 3, "jf-") == 0 || id.compare(0, 3, "px-") == 0) &&
+        std::all_of(id.begin(), id.end(), ascii_id));
+}
+
+Video parse_video(const Json &j, bool local = false) {
     Video v{j.at("id").get<std::string>(), human_text(j, "title", 720),
             human_text(j, "channel", 480), j.at("duration").get<int>(),
             j.at("thumbnail").get<bool>(), j.at("qualities").get<std::vector<int>>()};
-    if (!bare_id(v.id) || v.duration <= 0 || v.duration > 21600 || v.qualities.empty() ||
+    if (!(local ? local_id(v.id) : bare_id(v.id)) || v.duration <= 0 || v.duration > 21600 || v.qualities.empty() ||
         v.qualities.size() > 3 || !std::all_of(v.qualities.begin(), v.qualities.end(), valid_height))
         throw std::runtime_error("Invalid video metadata");
     return v;
 }
 
 Settings parse_settings(const std::string &raw, Settings settings, bool require_token) {
-    const auto j = Json::parse(raw);
-    settings.api = j.value("api_url", settings.api);
-    // Never carry a credential over to a server named in an incomplete pairing file.
+    std::set<std::string> keys;
+    const auto j = Json::parse(raw, [&](int depth, Json::parse_event_t event, Json &value) {
+        if (depth == 1 && event == Json::parse_event_t::key && !keys.insert(value.get<std::string>()).second)
+            throw std::runtime_error("Repeated setting in pairing file");
+        return true;
+    });
+    // Never infer the destination of a credential from defaults or an earlier pairing.
+    settings.api = j.value("api_url", std::string{});
     settings.token = j.value("token", std::string{});
+    if ((require_token || !settings.token.empty()) && settings.api.empty())
+        throw std::runtime_error("Pairing needs api_url and token in the same file.");
     settings.quality = j.value("quality", settings.quality);
     settings.cleanup = j.value("delete_after_playback", settings.cleanup);
     settings.light = j.value("light_theme", settings.light);
-    if (!valid_server(settings.api) || !valid_height(settings.quality) ||
+    if ((!settings.api.empty() && !valid_server(settings.api)) || !valid_height(settings.quality) ||
         ((require_token || !settings.token.empty()) && !valid_token(settings.token)))
         throw std::runtime_error("Invalid server, pairing token, or resolution");
     return settings;
@@ -111,8 +127,8 @@ int progress(void *opaque, curl_off_t total, curl_off_t done, curl_off_t, curl_o
     return t.cancelled ? 1 : 0;
 }
 
-long https(const std::string &url, const std::string &auth, const char *method,
-           const std::string &body, Transfer &transfer, long timeout) {
+long transmit(const std::string &url, const std::vector<std::string> &fields, const char *method,
+              const std::string &body, Transfer &transfer, long timeout, bool allow_lan) {
     static const Curl curl;
     const auto init = curl.symbol<decltype(&curl_easy_init)>("curl_easy_init");
     const auto cleanup = curl.symbol<decltype(&curl_easy_cleanup)>("curl_easy_cleanup");
@@ -123,16 +139,20 @@ long https(const std::string &url, const std::string &auth, const char *method,
     const auto free_headers = curl.symbol<decltype(&curl_slist_free_all)>("curl_slist_free_all");
     std::unique_ptr<CURL, decltype(cleanup)> handle(init(), cleanup);
     if (!handle) throw std::runtime_error("Could not open an HTTPS request");
-    std::unique_ptr<curl_slist, decltype(free_headers)> headers(append(nullptr, "Accept: */*"), free_headers);
-    if (!headers || (!auth.empty() && !append(headers.get(), auth.c_str())) ||
-        (!body.empty() && !append(headers.get(), "Content-Type: application/json")))
+    std::unique_ptr<curl_slist, decltype(free_headers)> headers(append(nullptr, "Expect:"), free_headers);
+    if (!headers || (!body.empty() && !append(headers.get(), "Content-Type: application/json")))
         throw std::runtime_error("Could not create request headers");
+    for (const auto &field : fields) {
+        if (field.empty()) continue;
+        if (field.find_first_of("\r\n\0", 0, 3) != std::string::npos || !append(headers.get(), field.c_str()))
+            throw std::runtime_error("Invalid request header");
+    }
     CURL *h = handle.get();
     auto option = [&](CURLoption name, auto value) {
         if (set(h, name, value) != CURLE_OK) throw std::runtime_error("HTTPS option unavailable");
     };
     option(CURLOPT_URL, url.c_str());
-    option(CURLOPT_PROTOCOLS_STR, "https");
+    option(CURLOPT_PROTOCOLS_STR, allow_lan ? "http,https" : "https");
     option(CURLOPT_FOLLOWLOCATION, 0L);
     option(CURLOPT_PROXY, "");
     option(CURLOPT_SSL_VERIFYPEER, 1L);
@@ -146,7 +166,7 @@ long https(const std::string &url, const std::string &auth, const char *method,
     option(CURLOPT_LOW_SPEED_TIME, timeout > 30L ? 35L : 12L);
     option(CURLOPT_LOW_SPEED_LIMIT, 1L);
     option(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(transfer.limit));
-    option(CURLOPT_USERAGENT, "Y2Tube/1.4");
+    option(CURLOPT_USERAGENT, "Y2Tube/1.5");
     option(CURLOPT_HTTPHEADER, headers.get());
     option(CURLOPT_CUSTOMREQUEST, method);
     option(CURLOPT_WRITEFUNCTION, receive);
@@ -154,7 +174,7 @@ long https(const std::string &url, const std::string &auth, const char *method,
     option(CURLOPT_NOPROGRESS, 0L);
     option(CURLOPT_XFERINFOFUNCTION, progress);
     option(CURLOPT_XFERINFODATA, &transfer);
-    if (!body.empty()) {
+    if (!body.empty() || std::strcmp(method, "POST") == 0) {
         option(CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
         option(CURLOPT_POSTFIELDS, body.c_str());
     }
@@ -162,6 +182,11 @@ long https(const std::string &url, const std::string &auth, const char *method,
     if (run(h) != CURLE_OK || info(h, CURLINFO_RESPONSE_CODE, &code) != CURLE_OK)
         throw std::runtime_error(transfer.cancelled ? "Cancelled" : "Transfer failed. Check Wi-Fi, the server and the device clock");
     return code;
+}
+
+long https(const std::string &url, const std::string &auth, const char *method,
+           const std::string &body, Transfer &transfer, long timeout) {
+    return transmit(url, {auth}, method, body, transfer, timeout, false);
 }
 
 long request(const Settings &settings, const std::string &path, const char *method,
@@ -275,6 +300,14 @@ struct RemoveOnExit {
     fs::path path;
     ~RemoveOnExit() { std::error_code ec; fs::remove(path, ec); }
 };
+}
+
+media::Response media::send(const std::string &url, const std::vector<std::string> &headers,
+                            const char *method, const std::string &body, const Progress &progress,
+                            size_t limit, FILE *file, bool allow_lan) {
+    Transfer t{limit, 0, file, {}, progress};
+    const long result = transmit(url, headers, method, body, t, file ? 1800L : 16L, allow_lan);
+    return {result, std::move(t.body), t.size};
 }
 
 bool valid_server(const std::string &url) {
@@ -430,6 +463,8 @@ Settings load_settings(y2_program *p) {
 }
 
 void save_settings(y2_program *p, const Settings &s) {
+    if (!s.token.empty() && (!valid_server(s.api) || !valid_token(s.token)))
+        throw std::runtime_error("Invalid pairing");
     auto data = Json{{"api_url", s.api}, {"token", s.token}, {"quality", s.quality},
                      {"delete_after_playback", s.cleanup}, {"light_theme", s.light}}.dump();
     if (y2_save(p, "settings.json", data.data(), data.size()) != 0)
@@ -461,14 +496,14 @@ Shelf::Shelf(const fs::path &home) : directory(home / "videos") {
     fs::remove(directory / "metadata.part", ec);
     for (const auto &item : fs::directory_iterator(directory)) {
         const auto file = item.path();
-        if (file.extension() == ".mp4" && bare_id(file.stem()) &&
+        if (file.extension() == ".mp4" && local_id(file.stem()) &&
             !fs::exists(directory / (file.stem().string() + ".json")))
             fs::remove(file, ec);
     }
 }
 
 fs::path Shelf::film(const std::string &id) const {
-    if (!bare_id(id)) throw std::runtime_error("Invalid saved video ID");
+    if (!local_id(id)) throw std::runtime_error("Invalid saved video ID");
     return directory / (id + ".mp4");
 }
 
@@ -481,7 +516,7 @@ std::vector<Saved> Shelf::items() const {
         if (item.path().extension() != ".json" || !item.is_regular_file()) continue;
         try {
             const auto j = Json::parse(bounded_read(item.path(), 4096));
-            auto v = parse_video(j.at("video"));
+            auto v = parse_video(j.at("video"), true);
             const auto bytes = j.at("bytes").get<uint64_t>();
             const int height = j.at("height").get<int>();
             if (v.id == item.path().stem() && height > 0 && height <= 480 && bytes > 0 &&
@@ -688,20 +723,26 @@ std::string Client::thumbnail(const std::string &id, const Progress &report) con
     return answer.body;
 }
 
-void Client::download(const Video &video, int height, Shelf &shelf, const Status &status,
-                      const bool &ending) const {
-    if (shelf.has(video.id)) throw std::runtime_error("This video is already saved");
-    if (shelf.items().size() >= max_items) throw std::runtime_error("Delete a saved video first");
-    auto partial = shelf.staging();
-    RemoveOnExit cleanup{partial};
+uint64_t Shelf::room() const {
+    if (items().size() >= max_items) throw std::runtime_error("Delete a saved video first");
     struct statvfs space{};
-    if (statvfs(partial.parent_path().c_str(), &space) < 0)
+    if (statvfs(directory.c_str(), &space) < 0)
         throw std::runtime_error("Could not check available storage");
     const uint64_t free = uint64_t(space.f_frsize) * space.f_bavail;
     constexpr uint64_t reserve = 64u << 20;
-    const auto remaining = shelf_limit - std::min(shelf_limit, shelf.used());
+    const auto remaining = shelf_limit - std::min(shelf_limit, used());
     const uint64_t room = std::min({file_limit, remaining, free > reserve ? free - reserve : 0});
     if (room < 12) throw std::runtime_error("Y2Tube storage is full");
+    return room;
+}
+
+void Client::download(const Video &video, int height, Shelf &shelf, const Status &status,
+                      const bool &ending) const {
+    if (!bare_id(video.id)) throw std::runtime_error("Invalid catalog ID");
+    if (shelf.has(video.id)) throw std::runtime_error("This video is already saved");
+    auto partial = shelf.staging();
+    RemoveOnExit cleanup{partial};
+    const auto room = shelf.room();
     const auto live = [&](uint64_t, uint64_t) { return status("Contacting server", -1, 0); };
     auto j = json("/download", "POST", Json{{"id", video.id}, {"quality", height}}.dump(), live);
     const auto key = j.at("job").get<std::string>();

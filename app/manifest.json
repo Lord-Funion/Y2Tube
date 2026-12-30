@@ -2,10 +2,10 @@
   "schema": 1,
   "id": "y2tube",
   "name": "Y2Tube",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "api": 2,
   "role": "app",
   "exec": "y2tube",
-  "description": "Search YouTube, bookmark links and play offline videos from your private catalog.",
+  "description": "Search YouTube and save offline videos from your catalog, Jellyfin or Plex.",
   "permissions": ["network", "sound", "files"]
 }
