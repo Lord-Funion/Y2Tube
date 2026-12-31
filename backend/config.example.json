@@ -1,11 +1,12 @@
 {
   "python": "/home/USER/y2tube-env/bin/python",
+  "ffmpeg": "/usr/bin/ffmpeg",
   "deno": "/home/USER/y2tube-env/bin/deno",
   "token_hashes": [],
   "require_https": true,
   "youtube_enabled": false,
-  "max_bytes": 67108864,
-  "cache_bytes": 268435456,
+  "max_bytes": 536870912,
+  "cache_bytes": 2147483648,
   "max_duration": 1800,
   "max_pending": 4,
   "max_per_token": 2,
@@ -13,5 +14,5 @@
   "downloads_per_minute": 6,
   "ttl_seconds": 3600,
   "queue_ttl_seconds": 900,
-  "job_timeout_seconds": 150
+  "job_timeout_seconds": 600
 }
