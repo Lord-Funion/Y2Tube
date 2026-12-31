@@ -22,7 +22,7 @@ The base URL is `https://YOUR-HOST/y2tube`. All responses use `Cache-Control: no
 
 Channel IDs start with `UC` followed by 22 ASCII letters, digits, underscores or hyphens. Personal changes are scoped to the authenticated pairing. Only enabled pairings can add a channel or look up an unindexed video. The server returns 403 for disallowed changes, 409 at the personal channel limit, 422 for rejected metadata and 502 when the upstream lookup fails. Permission requests do not enqueue media transfers.
 
-Video and thumbnail requests require exactly 11 ASCII letters, digits, underscores or hyphens. A video has `id`, `title`, `channel`, `duration` in seconds, `thumbnail` as a boolean, and `qualities` as an array of requested pixel-height caps. The initial YouTube caps are 240, 360 and 480. Extracted formats may be lower than the cap.
+Video and thumbnail requests require exactly 11 ASCII letters, digits, underscores or hyphens. A video has `id`, `title`, `channel`, `duration` in seconds, `thumbnail` as a boolean, and `qualities` as a list of supported request heights. The YouTube choices are 240, 360 and 480. The available media formats can differ from these choices.
 
 Clients can opt in to the closest compatible resolution with `{"id":"VIDEO_ID","quality":240,"nearest":true,"max_bytes":10737418240}`. The optional byte budget can only lower the server limit. The worker ranks eligible formats by distance from the preferred height, then by lower height, then higher bitrate. It never exceeds 480p. The job keeps the requested quality and reports the actual height when ready. Without this option the requested quality remains a ceiling for YouTube media.
 

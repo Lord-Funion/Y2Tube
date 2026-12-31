@@ -50,6 +50,8 @@ The simulator tests adding a sample channel from search, queueing the selected v
 
 The 1.4 deployment returned 401 for an anonymous permission request. An authenticated request listed the three existing channels, and resolving an indexed upload returned its details without changing permissions. New personal grants were exercised only on the disposable test server.
 
+The resolution tests use a 360p-only original. They check a direct 240p request and a queued 480p request, show the warning for each direction and verify the preference stays unchanged. Cancelling at the warning must release the job without fetching a file. The worker tests cover exact matches, ties, size limits, permission checks and cleanup after a partial transfer.
+
 The suite also exercises the Reborn keyboard, theme persistence, approved channel limits and revocation, and catalog pagination. A generated MP4 with a 65 MiB free-space box and six-hour catalog metadata passes through the HTTPS simulator. The server deliberately cuts off the third part once. The test verifies that the client retries only that part and saves the exact file.
 
 A separate local backend test used a six-hour synthetic H.264 video with silent AAC and an MP4 free-space box to reach exactly 268,435,456 bytes. FFprobe measured 21,600 seconds before and after processing. The worker output matched the source SHA-256. These tests do not measure sustained playback on the physical device.
