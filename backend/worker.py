@@ -263,7 +263,7 @@ def fetch(db, cfg, row, staging):
                                '-hide_banner', '-loglevel', 'error', '-y',
                                '-i', str(video_part), '-i', str(audio_part),
                                '-map', '0:v:0', '-map', '1:a:0',
-                               '-c', 'copy', '-movflags', '+faststart',
+                               '-c', 'copy', '-movflags', '+frag_keyframe+empty_moov',
                                '-f', 'mp4', 'pipe:1']
                     # FFmpeg outputs to a bounded pipe, never an unchecked file.
                     with subprocess.Popen(command, stdout=subprocess.PIPE,
