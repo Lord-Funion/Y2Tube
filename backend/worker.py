@@ -6,6 +6,7 @@ import ipaddress
 import os
 import re
 import signal
+import subprocess
 import socket
 import ssl
 import time
@@ -54,14 +55,14 @@ def recover(db, cfg):
     with transaction(db):
         rows = db.execute("SELECT job, state FROM jobs WHERE state IN ('running','cancelling')").fetchall()
         for row in rows:
-            for suffix in ('part', 'mp4'):
+            for suffix in ('part', 'mp4', 'video', 'audio'):
                 (MEDIA / f"{row['job']}.{suffix}").unlink(missing_ok=True)
             state = 'cancelled' if row['state'] == 'cancelling' else 'failed'
             db.execute('UPDATE jobs SET state=?, updated=?, bytes=0, error=? WHERE job=?',
                        (state, now, None if state == 'cancelled' else 'interrupted', row['job']))
         known = {row[0] for row in db.execute('SELECT job FROM jobs')}
         for path in MEDIA.iterdir():
-            if path.suffix in ('.part', '.mp4') and JOB.fullmatch(path.stem) and path.stem not in known:
+            if path.suffix in ('.part', '.mp4', '.video', '.audio') and JOB.fullmatch(path.stem) and path.stem not in known:
                 remove_file(path)
     cleanup(db, cfg)
 
@@ -135,6 +136,28 @@ def choose_format(formats, quality, limit):
     return max(eligible, key=lambda f: (f['height'], f.get('tbr') or 0))
 
 
+
+def choose_hd_pair(formats, quality, limit):
+    """Prefer H.264 video and AAC audio, with no DRM or adaptive manifests."""
+    videos = [f for f in formats if f.get('ext') == 'mp4'
+              and f.get('protocol') == 'https' and not f.get('has_drm')
+              and (f.get('vcodec') or '').startswith('avc1')
+              and f.get('acodec') == 'none'
+              and type(f.get('height')) is int and 1 <= f['height'] <= quality
+              and (f.get('fps') or 30) <= 30]
+    audios = [f for f in formats if f.get('ext') in ('m4a', 'mp4')
+              and f.get('protocol') == 'https' and not f.get('has_drm')
+              and f.get('vcodec') == 'none'
+              and (f.get('acodec') or '').startswith('mp4a')]
+    pairs = [(v, a) for v in videos for a in audios
+             if (v.get('filesize') or v.get('filesize_approx') or 0)
+             + (a.get('filesize') or a.get('filesize_approx') or 0) <= limit]
+    if not pairs:
+        raise Problem(422, 'compatible_format_unavailable')
+    return max(pairs, key=lambda pair: (pair[0]['height'], pair[0].get('tbr') or 0,
+                                        pair[1].get('abr') or 0))
+
+
 def extract(cfg, video, quality):
     from yt_dlp import YoutubeDL
 
@@ -154,7 +177,13 @@ def extract(cfg, video, quality):
             or info.get('age_limit', 0) or info.get('live_status') not in ('not_live', 'was_live')
             or not 0 < (info.get('duration') or 0) <= cfg['max_duration']):
         raise Problem(422, 'source_restricted_or_unavailable')
-    return choose_format(info.get('formats', []), quality, cfg['max_bytes'])
+    formats = info.get('formats', [])
+    if quality > 480:
+        try:
+            return choose_hd_pair(formats, quality, cfg['max_bytes'])
+        except Problem:
+            pass
+    return choose_format(formats, quality, cfg['max_bytes'])
 
 
 def download_format(form, stream, target):
@@ -217,8 +246,40 @@ def fetch(db, cfg, row, staging):
             height = entry['height']
         else:
             form = extract(cfg, video, row['quality'])
-            count = download_format(form, stream, target)
-            height = form['height']
+            if isinstance(form, tuple):
+                video_format, audio_format = form
+                video_part = MEDIA / f"{row['job']}.video"
+                audio_part = MEDIA / f"{row['job']}.audio"
+                try:
+                    with video_part.open('xb') as video_target:
+                        video_size = download_format(video_format, stream, video_target)
+                    if video_size >= cfg['max_bytes']:
+                        raise Problem(413, 'video_too_large')
+                    with audio_part.open('xb') as audio_target:
+                        audio_size = download_format(audio_format, stream, audio_target)
+                    if video_size + audio_size > cfg['max_bytes']:
+                        raise Problem(413, 'video_too_large')
+                    command = [cfg.get('ffmpeg', '/usr/bin/ffmpeg'), '-nostdin',
+                               '-hide_banner', '-loglevel', 'error', '-y',
+                               '-i', str(video_part), '-i', str(audio_part),
+                               '-map', '0:v:0', '-map', '1:a:0',
+                               '-c', 'copy', '-movflags', '+faststart',
+                               '-f', 'mp4', 'pipe:1']
+                    # FFmpeg outputs to a bounded pipe, never an unchecked file.
+                    with subprocess.Popen(command, stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL) as proc:
+                        target.seek(0)
+                        target.truncate()
+                        count = stream.copy(proc.stdout, target, None)
+                        if proc.wait(timeout=15) != 0:
+                            raise Problem(502, 'mux_failed')
+                    height = video_format['height']
+                finally:
+                    video_part.unlink(missing_ok=True)
+                    audio_part.unlink(missing_ok=True)
+            else:
+                count = download_format(form, stream, target)
+                height = form['height']
         target.flush()
         os.fsync(target.fileno())
     return count, height
