@@ -125,6 +125,24 @@ class ServiceTest(unittest.TestCase):
             self.request('info', {'id': self.ids[0]})
             self.assert_problem('rate_limited', self.request, 'info', {'id': self.ids[0]})
 
+    def test_hd_quality_catalog_and_pair_selection(self):
+        self.cfg['youtube_enabled'] = True
+        self.cfg['max_bytes'] = 4096
+        catalog = json.loads((self.root / 'catalog.json').read_text())
+        catalog[self.ids[0]]['source'] = 'youtube'
+        (self.root / 'catalog.json').write_text(json.dumps(catalog))
+        self.assertEqual(self.request('info', {'id': self.ids[0]})[1]['qualities'],
+                         [240, 360, 480, 720, 1080])
+        self.assertEqual(self.request('download', {'id': self.ids[0], 'quality': 1080})[0], 202)
+        video = dict(ext='mp4', protocol='https', vcodec='avc1.640028',
+                     acodec='none', height=1080, fps=30, filesize=1000)
+        audio = dict(ext='m4a', protocol='https', vcodec='none',
+                     acodec='mp4a.40.2', filesize=200)
+        self.assertEqual(worker.choose_hd_pair([video, audio], 1080, 4096),
+                         (video, audio))
+        self.assert_problem('compatible_format_unavailable', worker.choose_hd_pair,
+                            [video, dict(audio, has_drm=True)], 1080, 4096)
+
     def test_format_selection_stays_progressive_bounded_and_unrestricted(self):
         fmt = dict(ext='mp4', protocol='https', vcodec='avc1', acodec='mp4a', height=360, fps=30)
         self.assertEqual(worker.choose_format([fmt, dict(fmt, height=480)], 360, 1024), fmt)
