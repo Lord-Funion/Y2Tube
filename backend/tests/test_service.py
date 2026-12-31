@@ -128,6 +128,7 @@ class ServiceTest(unittest.TestCase):
     def test_hd_quality_catalog_and_pair_selection(self):
         self.cfg['youtube_enabled'] = True
         self.cfg['max_bytes'] = 4096
+        self.cfg['cache_bytes'] = 16384
         catalog = json.loads((self.root / 'catalog.json').read_text())
         catalog[self.ids[0]]['source'] = 'youtube'
         (self.root / 'catalog.json').write_text(json.dumps(catalog))
