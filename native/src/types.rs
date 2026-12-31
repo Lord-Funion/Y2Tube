@@ -1,7 +1,7 @@
 //! Data shared by the native client and the Reborn interface.
 use serde::{Deserialize, Serialize};
 
-pub const QUALITIES: [u32; 3] = [240, 360, 480];
+pub const QUALITIES: [u32; 5] = [240, 360, 480, 720, 1080];
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -53,6 +53,8 @@ impl Settings {
         self.quality = match self.quality {
             240 => 360,
             360 => 480,
+            480 => 720,
+            720 => 1080,
             _ => 240,
         };
     }
@@ -106,7 +108,7 @@ impl Video {
             && (1..=720).contains(&self.title.len())
             && (1..=480).contains(&self.channel.len())
             && (1..=6 * 3600).contains(&self.duration)
-            && (1..=3).contains(&self.qualities.len())
+            && (1..=5).contains(&self.qualities.len())
             && self.qualities.iter().all(|h| QUALITIES.contains(h))
     }
 
