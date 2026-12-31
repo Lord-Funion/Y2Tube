@@ -267,6 +267,14 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(heights(480, 240, 360), [360, 240])
         self.assertEqual(heights(360, 144, 480), [480, 144])
         self.assert_problem('compatible_format_unavailable', worker.ranked_formats, [rendition(360)], 240, 1024)
+        self.assertEqual(heights(720, 480, 720, 1080), [720, 480, 1080])
+        self.assertEqual(heights(1080, 720, 480, 1440), [720, 480])
+        self.assertEqual(heights(720, 240, 1080), [1080, 240])
+        self.assertEqual(heights(480, 360, 720), [360])
+        self.assertEqual(worker.ranked_formats([rendition(1080, width=1920)], 1080, 1024, True)[0]['height'], 1080)
+        for height in (720, 1080):
+            job = self.request('download', dict(id=self.ids[0], quality=height, nearest=True))[1]
+            self.assertEqual(job['quality'], height)
         invalid = [rendition(360, **{k: v}) for k, v in (
             ('has_drm', True), ('ext', 'webm'), ('acodec', 'none'), ('vcodec', 'vp9'),
             ('fps', 60), ('width', 1280), ('filesize', 1025), ('protocol', 'http'))]

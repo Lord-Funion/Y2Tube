@@ -17,7 +17,11 @@ def test(work, build, manifest, hz, channels, mode):
     vid = "audio000001" if manifest == MANIFEST else "px-40-" + "7"*40 + "-92"
     clip = videos / (vid + ".mp4")
     pacing = mode == "pacing"
+    hd = int(mode) if mode in ("720", "1080") else 0
     pattern = "640x360:rate=30" if pacing else "320x180:rate=24"
+    if hd:
+        pattern = f"{1280 if hd == 720 else 1920}x{hd}:rate=24"
+        mode = "normal"
     length = 4 if pacing else 1
     mux = ["-movflags", "+frag_keyframe+empty_moov", "-frag_duration", "500000"] if pacing else ["-movflags", "+faststart"]
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={pattern}",
@@ -29,9 +33,9 @@ def test(work, build, manifest, hz, channels, mode):
         indices = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "packet=stream_index",
                                            "-of", "csv=p=0", clip], text=True).splitlines()
         assert max(len(list(run)) for index, run in groupby(indices) if index == "0") >= 12
-    video = dict(id=vid, title="Sound check", channel="Simulator", duration=length, thumbnail=False, qualities=[360] if pacing else [240])
+    video = dict(id=vid, title="Sound check", channel="Simulator", duration=length, thumbnail=False, qualities=[hd] if hd else [360] if pacing else [240])
     meta = clip.with_suffix(".json")
-    meta.write_text(json.dumps(dict(video=video, height=360 if pacing else 180, bytes=clip.stat().st_size)))
+    meta.write_text(json.dumps(dict(video=video, height=hd or (360 if pacing else 180), bytes=clip.stat().st_size)))
     script = PLAY + "; wait 280; "
     if mode == "refused":
         script += "shot 80-output; wheel 1; select; wait 500; shot 81-muted; "
@@ -74,6 +78,8 @@ def test(work, build, manifest, hz, channels, mode):
 
 if __name__ == "__main__":
     for build, manifest, hz, channels, mode in [
+        (BUILD, MANIFEST, 44100, 2, "720"),
+        (BUILD, MANIFEST, 44100, 2, "1080"),
         (BUILD, MANIFEST, 44100, 2, "pacing"),
         (BUILD, MANIFEST, 48000, 1, "normal"),
         (REELAY_BUILD, REELAY, 44100, 2, "busy"),

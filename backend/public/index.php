@@ -88,7 +88,7 @@ try {
         problem(403, 'https_required');
     }
     if ($operation === 'version') {
-        respond(200, ['version' => '1.8.1', 'api' => 1]);
+        respond(200, ['version' => '1.9.0', 'api' => 1]);
     }
     $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
     if (!preg_match('/\ABearer ([A-Za-z0-9_-]{43,128})\z/D', $header, $match)) {

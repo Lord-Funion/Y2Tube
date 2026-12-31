@@ -465,7 +465,8 @@ private:
                 if (settings.api != server) revised.token.clear();
                 revised.api = server;
             } else if (selected == 3) {
-                revised.quality = settings.quality == 240 ? 360 : settings.quality == 360 ? 480 : 240;
+                revised.quality = settings.quality == 240 ? 360 : settings.quality == 360 ? 480 :
+                                  settings.quality == 480 ? 720 : settings.quality == 720 ? 1080 : 240;
             } else if (selected == 6) revised.light = !settings.light;
             else revised.cleanup = !settings.cleanup;
             save_settings(p, revised);

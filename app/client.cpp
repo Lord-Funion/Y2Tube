@@ -483,8 +483,11 @@ void Client::download(const Video &video, int preferred, Shelf &shelf, const Sta
     auto body = Json{{"id", video.id}, {"quality", preferred}, {"nearest", true}, {"max_bytes", room}};
     auto code = request(settings, "/download", "POST", body.dump(), response);
     Json j;
-    int ceiling = 480;
-    if (code == 400 && Json::parse(response.body).value("error", "") == "unexpected_field") {
+    int ceiling = preferred > 480 ? 1080 : 480;
+    if (code == 400 && preferred > 480 && Json::parse(response.body).value("error", "") == "invalid_quality") {
+        ceiling = quality_for(video, 480);
+        j = json("/download", "POST", Json{{"id", video.id}, {"quality", ceiling}}.dump(), live);
+    } else if (code == 400 && Json::parse(response.body).value("error", "") == "unexpected_field") {
         ceiling = quality_for(video, preferred);
         j = json("/download", "POST", Json{{"id", video.id}, {"quality", ceiling}}.dump(), live);
     } else {

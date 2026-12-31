@@ -40,7 +40,18 @@ bool bare_id(const std::string &value) {
     return value.size() == 11 && std::all_of(value.begin(), value.end(), ascii_id);
 }
 
-bool valid_height(int height) { return height == 240 || height == 360 || height == 480; }
+#ifdef Y2TUBE_SD
+constexpr int max_saved_height = 1080;
+constexpr size_t quality_count = 5;
+#else
+constexpr int max_saved_height = 480;
+constexpr size_t quality_count = 3;
+#endif
+
+bool valid_height(int height) {
+    return height == 240 || height == 360 || height == 480 ||
+           (max_saved_height == 1080 && (height == 720 || height == 1080));
+}
 
 std::string human_text(const Json &j, const char *key, size_t limit) {
     auto value = j.at(key).get<std::string>();
@@ -61,7 +72,7 @@ Video parse_video(const Json &j, bool local) {
             human_text(j, "channel", 480), j.at("duration").get<int>(),
             j.at("thumbnail").get<bool>(), j.at("qualities").get<std::vector<int>>()};
     if (!(local ? local_id(v.id) : bare_id(v.id)) || v.duration <= 0 || v.duration > 21600 || v.qualities.empty() ||
-        v.qualities.size() > 3 || !std::all_of(v.qualities.begin(), v.qualities.end(), valid_height))
+        v.qualities.size() > quality_count || !std::all_of(v.qualities.begin(), v.qualities.end(), valid_height))
         throw std::runtime_error("Invalid video metadata");
     return v;
 }
@@ -232,7 +243,7 @@ std::vector<Saved> Shelf::items() const {
             auto v = parse_video(j.at("video"), true);
             const auto bytes = j.at("bytes").get<uint64_t>();
             const int height = j.at("height").get<int>();
-            if (v.id == item.path().stem() && height > 0 && height <= 480 && bytes > 0 &&
+            if (v.id == item.path().stem() && height > 0 && height <= max_saved_height && bytes > 0 &&
                 bytes <= file_limit && movie_size(film(v.id)) == bytes)
                 list.push_back({std::move(v), bytes, height});
         } catch (const std::exception &) { /* An incomplete record never becomes selectable. */ }

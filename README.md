@@ -4,7 +4,7 @@ Two independent apps for the Innioasis Y2 running Y2Linux and Y2Reborn. Both use
 
 | Home → Apps | What it does | Installer folder |
 | --- | --- | --- |
-| **Y2Tube 1.8.1** | Search YouTube, browse your authorized catalog, save links and play offline videos | `Apps/y2tube` |
+| **Y2Tube 1.9.0** | Search YouTube, browse your authorized catalog, save links and play offline videos | `Apps/y2tube` |
 | **Reelay 1.1.0** | Connect Plex and Jellyfin, browse libraries and download videos | `Apps/reelay` |
 
 ## Reelay

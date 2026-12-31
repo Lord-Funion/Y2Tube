@@ -31,7 +31,12 @@ using Ms = std::chrono::milliseconds;
 // Y2Linux mt6582_hw accepts only 44.1 kHz S16_LE stereo. Convert AAC
 // here instead of relying on an optional format converter in the output.
 constexpr int output_rate = 44100;
-constexpr int pixel_limit = 854 * 480;
+#ifdef Y2TUBE_SD
+constexpr int max_video_width = 1920, max_video_height = 1080;
+#else
+constexpr int max_video_width = 854, max_video_height = 480;
+#endif
+constexpr int pixel_limit = max_video_width * max_video_height;
 
 struct Decoder {
     AVCodecContext *context = nullptr;
@@ -44,7 +49,7 @@ struct Decoder {
         if (!context) throw std::runtime_error("Could not allocate a decoder");
         if (parameters && avcodec_parameters_to_context(context, parameters) < 0)
             throw std::runtime_error("The video track is invalid");
-        context->max_pixels = 896 * 512; // Allow codec block alignment.
+        context->max_pixels = ((max_video_width + 63) / 64 * 64) * ((max_video_height + 63) / 64 * 64);
         // Decode consecutive H.264 pictures on two of the Y2's four cores.
         context->thread_count = id == AV_CODEC_ID_H264 ? 2 : 1;
         if (avcodec_open2(context, decoder, nullptr) < 0)
@@ -568,8 +573,8 @@ Playback play(y2_program *p, const std::filesystem::path &path, const std::strin
     if (video < 0 || audio < 0) throw std::runtime_error("Expected an H.264 video with AAC audio");
     auto *v = input.context->streams[video];
     auto *a = input.context->streams[audio];
-    if (v->codecpar->height > 480 || v->codecpar->width > 854)
-        throw std::runtime_error("Save this video at 480p or lower");
+    if (v->codecpar->height > max_video_height || v->codecpar->width > max_video_width)
+        throw std::runtime_error("Video exceeds the supported dimensions");
     const auto target = progress.start_ms;
     if (target > 0) {
         int64_t origin = input.context->start_time == AV_NOPTS_VALUE ? 0 : input.context->start_time / 1000;

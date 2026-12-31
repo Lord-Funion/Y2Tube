@@ -18,6 +18,7 @@ MEDIA = STATE / 'media'
 ID = re.compile(r'[A-Za-z0-9_-]{11}', re.ASCII)
 JOB = re.compile(r'[a-f0-9]{32}', re.ASCII)
 FORMAT = (240, 360, 480)
+HD_FORMAT = FORMAT + (720, 1080)
 
 
 class Problem(Exception):
@@ -122,7 +123,7 @@ def catalog(cfg):
             raise Problem(503, 'invalid_catalog')
         if entry.get('source') == 'original':
             height = entry.get('height')
-            if height not in FORMAT:
+            if height not in HD_FORMAT:
                 raise Problem(503, 'invalid_catalog')
         elif entry.get('source') != 'youtube':
             raise Problem(503, 'invalid_catalog')
@@ -343,7 +344,7 @@ def request(db, cfg, owner, op, args):
         if type(requested) is not int or not 12 <= requested <= 10 << 30:
             raise Problem(400, 'invalid_max_bytes')
         limit = min(requested, cfg['max_bytes'])
-    if type(quality) is not int or quality not in (FORMAT if nearest else choices):
+    if type(quality) is not int or quality not in (HD_FORMAT if nearest else choices):
         raise Problem(400, 'invalid_quality')
     rate(db, cfg, owner, 'download')
     row = enqueue(db, cfg, owner, vid, quality, limit)

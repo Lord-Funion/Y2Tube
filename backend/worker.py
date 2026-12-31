@@ -126,12 +126,13 @@ class BoundStream:
 
 def ranked_formats(formats, quality, limit, nearest=False):
     """Prefer the nearest playable height. Legacy jobs retain their hard ceiling."""
-    ceiling = 480 if nearest else quality
+    hd = quality > 480
+    ceiling = (1080 if hd else 480) if nearest else quality
     eligible = [f for f in formats if f.get('ext') == 'mp4' and not f.get('has_drm')
                 and f.get('protocol') == 'https' and (f.get('vcodec') or '').startswith('avc1')
                 and (f.get('acodec') or '').startswith('mp4a') and type(f.get('height')) is int
                 and 1 <= f['height'] <= ceiling and (f.get('fps') or 30) <= 30
-                and (f.get('width') or 0) <= 854
+                and (f.get('width') or 0) <= (1920 if hd else 854)
                 and (f.get('filesize') or f.get('filesize_approx') or 0) <= limit]
     if not eligible:
         raise Problem(422, 'compatible_format_unavailable')
