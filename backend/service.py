@@ -17,7 +17,7 @@ STATE = ROOT / 'state'
 MEDIA = STATE / 'media'
 ID = re.compile(r'[A-Za-z0-9_-]{11}', re.ASCII)
 JOB = re.compile(r'[a-f0-9]{32}', re.ASCII)
-FORMAT = (240, 360, 480)
+FORMAT = (240, 360, 480, 720, 1080)
 
 
 class Problem(Exception):
