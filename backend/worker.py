@@ -124,15 +124,18 @@ class BoundStream:
         return count
 
 
-def choose_format(formats, quality, limit):
+def ranked_formats(formats, quality, limit, nearest=False):
+    """Prefer the nearest playable height. Legacy jobs retain their hard ceiling."""
+    ceiling = 480 if nearest else quality
     eligible = [f for f in formats if f.get('ext') == 'mp4' and not f.get('has_drm')
                 and f.get('protocol') == 'https' and (f.get('vcodec') or '').startswith('avc1')
                 and (f.get('acodec') or '').startswith('mp4a') and type(f.get('height')) is int
-                and 1 <= f['height'] <= quality and (f.get('fps') or 30) <= 30
+                and 1 <= f['height'] <= ceiling and (f.get('fps') or 30) <= 30
+                and (f.get('width') or 0) <= 854
                 and (f.get('filesize') or f.get('filesize_approx') or 0) <= limit]
     if not eligible:
         raise Problem(422, 'compatible_format_unavailable')
-    return max(eligible, key=lambda f: (f['height'], f.get('tbr') or 0))
+    return sorted(eligible, key=lambda f: (abs(f['height'] - quality), f['height'], -(f.get('tbr') or 0)))
 
 
 def allowed_source(info, video, channel_id, limit):
@@ -161,11 +164,6 @@ def source_info(cfg, video, channel_id=None):
     if not allowed_source(info, video, channel_id, cfg['max_duration']):
         raise Problem(422, 'source_restricted_or_unavailable')
     return info
-
-
-def extract(cfg, video, quality, channel_id=None):
-    info = source_info(cfg, video, channel_id)
-    return choose_format(info.get('formats', []), quality, cfg['max_bytes'])
 
 
 def download_format(form, stream, target):
@@ -210,13 +208,31 @@ def deadline(seconds):
         signal.signal(signal.SIGALRM, old)
 
 
+def save_best_format(formats, stream, target):
+    # Only retry an unusable rendition. Never retry a denied source, a bad
+    # media host, cancellation, a job deadline or local storage errors.
+    retryable = {'invalid_mp4', 'upstream_media_unavailable', 'video_too_large', 'transfer_interrupted'}
+    for i, form in enumerate(formats):
+        if i:
+            stream.check(publish=True)
+            target.seek(0)
+            target.truncate()
+        try:
+            return download_format(form, stream, target), form['height']
+        except Problem as exc:
+            if exc.code not in retryable or i + 1 == len(formats):
+                raise
+
+
 def fetch(db, cfg, row, staging):
     from channels import for_owner
     video = row['video']
     entry = catalog(for_owner(db, cfg, row['owner'])).get(video)
     if not entry:
         raise Problem(404, 'video_not_in_catalog')
-    stream = BoundStream(db, row['job'], cfg['max_bytes'])
+    option = db.execute('SELECT max_bytes FROM nearest_jobs WHERE job=?', (row['job'],)).fetchone()
+    limit = min(cfg['max_bytes'], option[0]) if option else cfg['max_bytes']
+    stream = BoundStream(db, row['job'], limit)
     stream.check(publish=True)
     with staging.open('xb') as target:
         if entry['source'] == 'original':
@@ -228,9 +244,9 @@ def fetch(db, cfg, row, staging):
                 count = stream.copy(source, target, size)
             height = entry['height']
         else:
-            form = extract(cfg, video, row['quality'], entry.get('channel_id'))
-            count = download_format(form, stream, target)
-            height = form['height']
+            info = source_info(cfg, video, entry.get('channel_id'))
+            formats = ranked_formats(info.get('formats', []), row['quality'], limit, nearest=bool(option))
+            count, height = save_best_format(formats, stream, target)
         target.flush()
         os.fsync(target.fileno())
     return count, height

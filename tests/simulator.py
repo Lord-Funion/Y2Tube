@@ -33,6 +33,7 @@ CALLS = []
 SEARCH_CALLS = []
 TEST_CHANNEL = "UC" + "Z" * 22
 PERMISSION_POSTS = []
+DOWNLOADS = []
 PARTS = []
 BROWSE = []
 FAKE_KEY = secrets.token_urlsafe(30)
@@ -89,6 +90,8 @@ class TLS(BaseHTTPRequestHandler):
         headers = {name: self.headers[name] for name in ("Authorization", "Content-Type") if name in self.headers}
         try:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if request.path == "/y2tube/download":
+                DOWNLOADS.append(json.loads(body))
             if request.path == "/y2tube/permissions":
                 assert "Authorization" in headers and not request.query and FAKE_KEY.encode() not in body
                 if self.command == "POST":
@@ -392,7 +395,26 @@ def test(work, pairing, clip):
     drive("refuse redirected SD directory", SEARCH + "; select; wait 3700")
     assert not meta.exists() and not list(files.glob("*.mp4"))
     (sd / "Y2Tube").unlink()
-    drive("SD download", SEARCH + "; select; wait 4500")
+    # A 360p-only original forces both directions through a real server and UI.
+    settings.write_text(json.dumps(dict(pairing, quality=240)))
+    before = len(CALLS)
+    drive("cancel during upward warning", SEARCH + "; select; wait 3200; shot 45-higher; back; wait 700")
+    assert not meta.exists() and ("DELETE", "/y2tube/file", 200) in CALLS[before:]
+    assert not any(method == "GET" and path == "/y2tube/file" for method, path, _ in CALLS[before:])
+    assert DOWNLOADS[-1]["nearest"] is True and DOWNLOADS[-1]["quality"] == 240
+    assert 12 <= DOWNLOADS[-1]["max_bytes"] <= 10 << 30
+    drive("direct SD fallback to 360p from 240p", SEARCH + "; select; wait 7900")
+    assert json.loads(settings.read_text())["quality"] == 240
+    assert json.loads(meta.read_text())["height"] == 360
+    drive("remove first fallback", PLAY + "; wait 3400")
+    assert not meta.exists()
+    settings.write_text(json.dumps(dict(pairing, quality=480)))
+    drive("queue fallback to 360p from 480p", SEARCH + "; next; select; back; wheel 2; select; select; "
+          "wait 3200; shot 46-lower; wait 4800")
+    assert (work / "45-higher.ppm").read_bytes() != (work / "46-lower.ppm").read_bytes()
+    assert DOWNLOADS[-1]["quality"] == 480 and json.loads(settings.read_text())["quality"] == 480
+    assert json.loads(meta.read_text())["height"] == 360
+    settings.write_text(json.dumps(pairing))
     mp4 = sd / "Y2Tube" / json.loads(meta.read_text())["card"]
     assert mp4.read_bytes() == clip.read_bytes() and not saved.exists()
     # Ten sparse records reach the exact library cap without consuming runner space.

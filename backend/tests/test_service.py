@@ -16,6 +16,10 @@ import worker
 import channels
 
 
+def rendition(height, **attrs):
+    return dict(ext='mp4', protocol='https', vcodec='avc1', acodec='mp4a', height=height, fps=30) | attrs
+
+
 class ServiceTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -130,10 +134,10 @@ class ServiceTest(unittest.TestCase):
         self.assert_problem('video_not_in_catalog', self.request, 'info', {'id': vid}, self.other)
         self.assertEqual(self.request('download', {'id': vid})[0], 202)
         row = worker.claim(self.db)
-        with patch.object(worker, 'extract', return_value={'height': 360}) as extract, \
+        with patch.object(worker, 'source_info', return_value={'formats': [rendition(360)]}) as lookup, \
                 patch.object(worker, 'download_format', side_effect=lambda form, stream, f: f.write(self.binary)):
             worker.process(self.db, self.cfg, row)
-            extract.assert_called_once_with(self.cfg, vid, 360, cid)
+            lookup.assert_called_once_with(self.cfg, vid, cid)
         self.assertEqual(self.request('file', {'job': row['job']})[0], 200)
         channels.index_path(cid).write_text(json.dumps({'creator0002': ['Another upload', 12]}))
         self.assertEqual(self.request('channels')[1]['items'][0]['count'], 2)
@@ -247,10 +251,75 @@ class ServiceTest(unittest.TestCase):
             self.assert_problem('rate_limited', self.request, 'info', {'id': self.ids[0]})
 
     def test_format_selection_stays_progressive_bounded_and_unrestricted(self):
-        fmt = dict(ext='mp4', protocol='https', vcodec='avc1', acodec='mp4a', height=360, fps=30)
-        self.assertEqual(worker.choose_format([fmt, dict(fmt, height=480)], 360, 1024), fmt)
-        self.assert_problem('compatible_format_unavailable', worker.choose_format,
+        fmt = rendition(360)
+        self.assertEqual(worker.ranked_formats([fmt, dict(fmt, height=480)], 360, 1024), [fmt])
+        self.assert_problem('compatible_format_unavailable', worker.ranked_formats,
                             [dict(fmt, has_drm=True), dict(fmt, acodec='none'), dict(fmt, filesize=1025)], 360, 1024)
+
+
+    def test_nearest_resolution_and_legacy_ceiling(self):
+        def heights(preferred, *values):
+            return [f['height'] for f in worker.ranked_formats(
+                [rendition(n) for n in values], preferred, 1024, nearest=True)]
+        self.assertEqual(heights(360, 480, 240, 360), [360, 240, 480])
+        self.assertEqual(heights(360, 480, 240), [240, 480])
+        self.assertEqual(heights(240, 480, 360), [360, 480])
+        self.assertEqual(heights(480, 240, 360), [360, 240])
+        self.assertEqual(heights(360, 144, 480), [480, 144])
+        self.assert_problem('compatible_format_unavailable', worker.ranked_formats, [rendition(360)], 240, 1024)
+        invalid = [rendition(360, **{k: v}) for k, v in (
+            ('has_drm', True), ('ext', 'webm'), ('acodec', 'none'), ('vcodec', 'vp9'),
+            ('fps', 60), ('width', 1280), ('filesize', 1025), ('protocol', 'http'))]
+        invalid += [rendition(720), rendition(0)]
+        self.assertEqual(worker.ranked_formats(invalid + [rendition(480)], 360, 1024, True), [rendition(480)])
+        self.assert_problem('compatible_format_unavailable', worker.ranked_formats, invalid, 360, 1024, True)
+
+    def test_nearest_options_isolated_and_cleaned(self):
+        base = {'id': self.ids[0], 'quality': 360}
+        for attrs in [dict(nearest=1), dict(max_bytes=550), dict(nearest='yes')]:
+            self.assert_problem('invalid_nearest', self.request, 'download', dict(base, **attrs))
+        for n in [0, True, '123', (10 << 30) + 1]:
+            self.assert_problem('invalid_max_bytes', self.request, 'download', dict(base, nearest=True, max_bytes=n))
+        legacy = self.request('download', base)[1]['job']
+        opts = dict(base, nearest=True, max_bytes=600)
+        job = self.request('download', opts)[1]['job']
+        self.assertNotEqual(job, legacy)
+        self.assertEqual(job, self.request('download', opts)[1]['job'])
+        self.assertEqual(self.db.execute("SELECT max_bytes FROM nearest_jobs WHERE job=?", (job,)).fetchone()[0], 600)
+        self.db.execute("UPDATE jobs SET created=0")
+        worker.cleanup(self.db, self.cfg)
+        self.assertIsNone(self.db.execute("SELECT * FROM nearest_jobs").fetchone())
+
+    def test_retry_an_unusable_rendition_resets_partial_file(self):
+        record = dict(title="Example", channel="Owner", duration=90, source="youtube", youtube_permission=True)
+        (self.root / 'catalog.json').write_text(json.dumps({self.ids[0]: record}))
+        self.cfg.update(youtube_enabled=True)
+        opts = dict(id=self.ids[0], nearest=True, quality=240, max_bytes=600)
+        job = self.request('download', opts)[1]['job']
+        row = worker.claim(self.db)
+        info = dict(formats=[rendition(240, filesize=700), rendition(480), rendition(360)])
+        tried = []
+
+        def save(form, stream, target):
+            tried.append(form['height'])
+            if form['height'] == 360:
+                target.write(b'x' * 580)
+                raise service.Problem(502, 'transfer_interrupted')
+            return stream.copy(io.BytesIO(self.binary), target, len(self.binary))
+        with patch.object(worker, 'source_info', return_value=info) as lookup, \
+                patch.object(worker, 'download_format', side_effect=save):
+            worker.process(self.db, self.cfg, row)
+            lookup.assert_called_once()
+        self.assertEqual(tried, [360, 480])
+        status = self.request('file', {'job': job})[1]
+        self.assertEqual((status['quality'], status['height']), (240, 480))
+        self.assertEqual((self.media / (job + '.mp4')).read_bytes(), self.binary)
+
+    def test_never_retry_permission_or_cancellation(self):
+        for code in ('unexpected_media_host', 'source_restricted_or_unavailable', 'cancelled', 'source_timeout'):
+            with patch.object(worker, 'download_format', side_effect=service.Problem(422, code)) as save:
+                self.assert_problem(code, worker.save_best_format, [rendition(240), rendition(360)], None, None)
+                save.assert_called_once()
 
 
 if __name__ == '__main__':

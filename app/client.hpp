@@ -71,7 +71,7 @@ public:
     std::vector<Video> search(const std::string &query, int offset, bool &more, const Progress &) const;
     Video info(const std::string &id, const Progress &) const;
     std::string thumbnail(const std::string &id, const Progress &) const;
-    void download(const Video &, int height, Shelf &, const Status &, const bool &ending) const;
+    void download(const Video &, int preferred, Shelf &, const Status &, const bool &ending) const;
 private:
     std::vector<Channel> shortcuts(const Progress &) const;
     Json json(const std::string &path, const char *method, const std::string &body,

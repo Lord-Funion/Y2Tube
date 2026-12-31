@@ -4,7 +4,7 @@
 namespace {
 using namespace tube;
 
-struct Task { Video video; int height; };
+struct Task { Video video; int preferred; };
 
 class App final : public VideoApp<Task, Settings> {
     std::string key;
@@ -33,7 +33,7 @@ private:
     }
 
     void fetch(const Task &task, const Status &report) override {
-        Client(settings).download(task.video, task.height, shelf, report, ending);
+        Client(settings).download(task.video, task.preferred, shelf, report, ending);
     }
 
     int home(int selected) override {
@@ -399,10 +399,9 @@ private:
             catch (const std::exception &) { /* A missing thumbnail must not block downloads. */ }
         }
         if (ending || cancelled) { cancelled = false; return; }
-        const int height = quality_for(v, settings.quality);
         const bool saved = shelf.has(v.id);
-        const Task task{v, height};
-        const auto duration = duration_label(v, height);
+        const Task task{v, settings.quality};
+        const auto duration = duration_label(v, settings.quality, " target");
         bool waiting = channel_view && !existing;
         for (bool draw = true;;) {
             if (waiting) {
@@ -443,7 +442,7 @@ private:
             std::string quality = std::to_string(settings.quality) + "p";
             selected = menu("Y2Tube settings", {
                 {"Pairing file from Internal Storage", nullptr}, {"Pairing file from SD card", nullptr},
-                {"API server", nullptr}, {"Download resolution", quality.c_str()},
+                {"API server", nullptr}, {"Preferred resolution", quality.c_str()},
                 {"Delete after playback", settings.cleanup ? "On" : "Off"},
                 {"YouTube search key", key.empty() ? "Set up" : "Imported"},
                 {"Theme", settings.light ? "Reborn Light" : "Reborn"},

@@ -161,7 +161,10 @@ protected:
         if (!y2_lit(p)) return;
         header();
         rounded(p, 20, 106, 440, 132, 16, card);
-        line(39, 128, status_label, ink);
+        const auto split = status_label.find('\n');
+        line(39, 128, status_label.substr(0, split), ink);
+        if (split != std::string::npos)
+            line(39, 176, status_label.substr(split + 1), dim, Y2_SMALL);
         if (part >= 0) {
             box(39, 189, 402, 7, active);
             box(39, 189, 402 * std::min(100, part) / 100, 7, accent);
@@ -221,12 +224,12 @@ protected:
         y2_present(p);
     }
 
-    std::string duration_label(const Video &v, int height) {
+    std::string duration_label(const Video &v, int height, const char *suffix = " max") {
         char duration[48];
         if (v.duration >= 3600)
-            snprintf(duration, sizeof(duration), "%d:%02d:%02d  /  %dp max", v.duration / 3600,
-                     v.duration / 60 % 60, v.duration % 60, height);
-        else snprintf(duration, sizeof(duration), "%d:%02d  /  %dp max", v.duration / 60, v.duration % 60, height);
+            snprintf(duration, sizeof(duration), "%d:%02d:%02d  /  %dp%s", v.duration / 3600,
+                     v.duration / 60 % 60, v.duration % 60, height, suffix);
+        else snprintf(duration, sizeof(duration), "%d:%02d  /  %dp%s", v.duration / 60, v.duration % 60, height, suffix);
         return duration;
     }
 
@@ -318,6 +321,9 @@ protected:
             for (const auto &item : saved) {
                 const auto ms = shelf.resume_ms(item.video);
                 sizes.push_back(ms ? "Resume " + timestamp(ms) : size_label(item.bytes));
+#ifdef Y2TUBE_SD
+                if (!ms) sizes.back() = std::to_string(item.height) + "p / " + sizes.back();
+#endif
             }
             for (size_t i = 0; i < saved.size(); ++i) rows.push_back({saved[i].video.title.c_str(), sizes[i].c_str()});
             auto i = menu("Saved videos", rows);

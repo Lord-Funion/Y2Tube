@@ -4,7 +4,7 @@ Two independent apps for the Innioasis Y2 running Y2Linux and Y2Reborn. Both use
 
 | Home → Apps | What it does | Installer folder |
 | --- | --- | --- |
-| **Y2Tube 1.8.0** | Search YouTube, browse your authorized catalog, save links and play offline videos | `Apps/y2tube` |
+| **Y2Tube 1.8.1** | Search YouTube, browse your authorized catalog, save links and play offline videos | `Apps/y2tube` |
 | **Reelay 1.1.0** | Connect Plex and Jellyfin, browse libraries and download videos | `Apps/reelay` |
 
 ## Reelay
@@ -19,6 +19,7 @@ Plex needs a compatible MP4 version. Jellyfin can convert a source during downlo
 - **Search → Search YouTube** uses your YouTube Data API v3 key. Open a result to save its link or, on an enabled pairing, confirm you have permission to download from that channel. Choose **Download video** to start the transfer.
 - **Settings → Channel permissions** lets you remove channels you added. Saved videos stay on your player.
 - **Search → Search catalog** finds authorized videos on your private server, including indexed channels. Use More results to browse older uploads. Select a result to download, or press Next to queue it.
+- **Settings → Preferred resolution** sets your target. If it is unavailable, Y2Tube shows the closest compatible option and automatically uses it unless you press Back.
 - **Saved videos** plays older internal videos and new SD downloads. New videos go to **SD Card/Y2Tube**, up to 10 GiB each and 100 GiB total. Turn off **Delete after playback** in Settings to keep them.
 
 **Open catalog link** is available on the home screen and under **Search**. A pairing file must supply the full HTTPS catalog URL and its token together.

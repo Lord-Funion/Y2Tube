@@ -45,6 +45,13 @@ def connect():
         );
         CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(owner, video, quality);
         CREATE INDEX IF NOT EXISTS jobs_phase ON jobs(state, updated);
+        CREATE TABLE IF NOT EXISTS nearest_jobs (
+          job TEXT PRIMARY KEY, max_bytes INTEGER NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS remove_nearest_job AFTER DELETE ON jobs
+        BEGIN
+          DELETE FROM nearest_jobs WHERE job=OLD.job;
+        END;
         CREATE TABLE IF NOT EXISTS limits (
           owner TEXT NOT NULL, kind TEXT NOT NULL, window INTEGER NOT NULL,
           count INTEGER NOT NULL, PRIMARY KEY(owner, kind)
@@ -155,15 +162,16 @@ def public_job(row):
                                           'height', 'error')}, part_bytes=8 << 20)
 
 
-def enqueue(db, cfg, owner, vid, quality):
+def enqueue(db, cfg, owner, vid, quality, nearest_limit=None):
     from worker import cleanup
 
     cleanup(db, cfg)
     with transaction(db):
-        last = db.execute('''SELECT * FROM jobs WHERE owner=? AND video=? AND quality=?
+        last = db.execute('''SELECT jobs.* FROM jobs LEFT JOIN nearest_jobs USING(job)
+            WHERE owner=? AND video=? AND quality=? AND nearest_jobs.max_bytes IS ?
             AND (state IN ('queued','running') OR (state='ready' AND updated>=?))
             ORDER BY created DESC LIMIT 1''',
-                          (owner, vid, quality, time.time() - cfg['ttl_seconds'])).fetchone()
+                          (owner, vid, quality, nearest_limit, time.time() - cfg['ttl_seconds'])).fetchone()
         if last:
             return last
         in_flight = db.execute('''SELECT COUNT(*), SUM(owner=?) FROM jobs
@@ -177,6 +185,8 @@ def enqueue(db, cfg, owner, vid, quality):
         now = int(time.time())
         db.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                    (job, owner, vid, quality, 'queued', now, now, 0, None, None, None))
+        if nearest_limit is not None:
+            db.execute('INSERT INTO nearest_jobs(job, max_bytes) VALUES (?, ?)', (job, nearest_limit))
         return db.execute('SELECT * FROM jobs WHERE job=?', (job,)).fetchone()
 
 
@@ -320,14 +330,23 @@ def request(db, cfg, owner, op, args):
         return 200, {'id': vid, 'bytes': bytes_}
     if op != 'download':
         raise Problem(404, 'not_found')
-    if set(args) - {'id', 'quality'}:
+    if set(args) - {'id', 'quality', 'nearest', 'max_bytes'}:
         raise Problem(400, 'unexpected_field')
     choices = details(vid, entry)['qualities']
     quality = args.get('quality', 360 if 360 in choices else choices[0])
-    if type(quality) is not int or quality not in choices:
+    nearest = args.get('nearest', False)
+    if type(nearest) is not bool or ('max_bytes' in args and not nearest):
+        raise Problem(400, 'invalid_nearest')
+    limit = None
+    if nearest:
+        requested = args.get('max_bytes', cfg['max_bytes'])
+        if type(requested) is not int or not 12 <= requested <= 10 << 30:
+            raise Problem(400, 'invalid_max_bytes')
+        limit = min(requested, cfg['max_bytes'])
+    if type(quality) is not int or quality not in (FORMAT if nearest else choices):
         raise Problem(400, 'invalid_quality')
     rate(db, cfg, owner, 'download')
-    row = enqueue(db, cfg, owner, vid, quality)
+    row = enqueue(db, cfg, owner, vid, quality, limit)
     if row['state'] == 'queued':
         wake_worker()
     return 202, public_job(row)

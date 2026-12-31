@@ -472,13 +472,25 @@ std::string Client::thumbnail(const std::string &id, const Progress &report) con
     return answer.body;
 }
 
-void Client::download(const Video &video, int height, Shelf &shelf, const Status &status,
+void Client::download(const Video &video, int preferred, Shelf &shelf, const Status &status,
                       const bool &ending) const {
     if (!bare_id(video.id)) throw std::runtime_error("Invalid catalog ID");
     if (shelf.has(video.id)) throw std::runtime_error("This video is already saved");
     const auto room = shelf.room();
-    const auto live = [&](uint64_t, uint64_t) { return status("Contacting server", -1, 0); };
-    auto j = json("/download", "POST", Json{{"id", video.id}, {"quality", height}}.dump(), live);
+    const Progress live = [&](uint64_t, uint64_t) { return status("Contacting server", -1, 0); };
+    // Opt in explicitly. Older servers understand only the hard resolution cap.
+    Transfer response{max_json, 0, nullptr, {}, live};
+    auto body = Json{{"id", video.id}, {"quality", preferred}, {"nearest", true}, {"max_bytes", room}};
+    auto code = request(settings, "/download", "POST", body.dump(), response);
+    Json j;
+    int ceiling = 480;
+    if (code == 400 && Json::parse(response.body).value("error", "") == "unexpected_field") {
+        ceiling = quality_for(video, preferred);
+        j = json("/download", "POST", Json{{"id", video.id}, {"quality", ceiling}}.dump(), live);
+    } else {
+        if (code != 202) throw std::runtime_error(http_error(code));
+        j = Json::parse(response.body);
+    }
     const auto key = j.at("job").get<std::string>();
     if (!right_job(j, video.id, key)) throw std::runtime_error("Invalid download job");
     auto clear = [&] {
@@ -501,20 +513,29 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
         }
         if (right_job(j, video.id, key) && j.at("state") == "failed") {
             if (j.at("error") == "video_too_large")
-                throw std::runtime_error("Over 10 GiB. Try a shorter video or lower resolution.");
+                throw std::runtime_error("No available version fits the download limit or remaining space.");
             if (j.at("error") == "compatible_format_unavailable")
-                throw std::runtime_error("No compatible MP4 fits this resolution and the 10 GiB limit.");
+                throw std::runtime_error("No compatible MP4 fits at any available resolution.");
         }
         if (!right_job(j, video.id, key) || j.at("state") != "ready")
             throw std::runtime_error("The server could not prepare this video");
         const uint64_t bytes = j.at("bytes").get<uint64_t>();
+        if (!j.at("height").is_number_unsigned() || j.at("height") < 1 || j.at("height") > ceiling)
+            throw std::runtime_error("The server returned an unsupported resolution");
         const int actual_height = j.at("height").get<int>();
-        if (!bytes || bytes > room || bytes > shelf.room() || actual_height < 1 || actual_height > height)
-            throw std::runtime_error("Video exceeds the requested resolution or available storage");
+        if (!bytes || bytes > room || bytes > shelf.room())
+            throw std::runtime_error("Not enough space for this video");
         constexpr uint64_t chunk = card::chunk;
         const bool split = bytes > chunk && j.value("part_bytes", uint64_t(0)) == chunk;
         if (!split && bytes > (256u << 20))
             throw std::runtime_error("Update your server for large downloads");
+        const auto resolution = std::to_string(actual_height) + "p";
+        if (actual_height != preferred) {
+            const auto warning = "Resolution changed\n" + std::to_string(preferred) +
+                                 "p unavailable. Using " + resolution + ".";
+            if (!status(warning.c_str(), -1, 3500)) throw std::runtime_error("Cancelled");
+        }
+        const auto saving = "Saving at " + resolution;
         card::Download download(shelf.staging(), bytes);
         for (uint64_t start = 0; start < bytes;) {
             const auto length = split ? std::min(bytes - start, chunk) : bytes;
@@ -523,7 +544,7 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
             const auto position = ftello(output);
             if (position < 0) throw std::runtime_error("Cannot read SD file position");
             const Progress update = [&](uint64_t done, uint64_t) {
-                return download.renew() && status("Saving video", percent(start + done, bytes), 0);
+                return download.renew() && status(saving.c_str(), percent(start + done, bytes), 0);
             };
             for (int attempt = 0;; ++attempt) {
                 Transfer transfer{static_cast<size_t>(length), 0, output, {}, update};
