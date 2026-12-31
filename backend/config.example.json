@@ -7,14 +7,14 @@
   "youtube_channels": {},
   "channel_managers": [],
   "youtube_aliases": {},
-  "max_bytes": 268435456,
-  "cache_bytes": 1073741824,
+  "max_bytes": 10737418240,
+  "cache_bytes": 21474836480,
   "max_duration": 21600,
   "max_pending": 4,
   "max_per_token": 2,
-  "requests_per_minute": 100,
+  "requests_per_minute": 240,
   "downloads_per_minute": 6,
   "ttl_seconds": 3600,
-  "queue_ttl_seconds": 1800,
-  "job_timeout_seconds": 900
+  "queue_ttl_seconds": 21600,
+  "job_timeout_seconds": 21600
 }

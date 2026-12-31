@@ -196,6 +196,8 @@ def job_request(db, cfg, owner, op, args):
             from channels import for_owner
             if row['video'] not in catalog(for_owner(db, cfg, owner)):
                 raise Problem(404, 'video_not_in_catalog')
+            # Keep a long, authorized transfer alive while parts are being fetched.
+            db.execute("UPDATE jobs SET updated=? WHERE job=?", (int(time.time()), job))
         if op == 'cancel':
             if row['state'] == 'ready' and not remove_file(MEDIA / f'{job}.mp4'):
                 raise Problem(409, 'file_in_use')

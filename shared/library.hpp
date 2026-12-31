@@ -1,5 +1,6 @@
 #pragma once
 
+#include "brand.hpp"
 #include "y2program.h"
 #include <nlohmann/json.hpp>
 #include <cstdint>
@@ -12,8 +13,13 @@
 namespace tube {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
+#ifdef Y2TUBE_SD
+constexpr uint64_t file_limit = 10ULL << 30;
+constexpr uint64_t shelf_limit = 100ULL << 30;
+#else
 constexpr uint64_t file_limit = 256u << 20;
 constexpr uint64_t shelf_limit = 512u << 20;
+#endif
 
 struct Video {
     std::string id, title, channel;

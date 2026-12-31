@@ -1,4 +1,10 @@
 #include "player.hpp"
+#include "brand.hpp"
+#ifdef Y2TUBE_SD
+#include "card.hpp"
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include "y2ui.h"
 
 extern "C" {
@@ -82,12 +88,81 @@ struct Scaler {
     }
 };
 
+#ifdef Y2TUBE_SD
+// Present a FAT32 set of segments to the demuxer as one seekable MP4.
+// Keep file descriptors open so a card swap cannot join two different videos.
+struct Segments {
+    AVIOContext *io = nullptr;
+    int descriptors[16]{};
+    size_t count = 0;
+    int64_t position = 0, bytes = 0, stride = 0;
+    ~Segments() {
+        if (io) {
+            av_freep(&io->buffer);
+            avio_context_free(&io);
+        }
+        while (count) close(descriptors[--count]);
+    }
+    static int read_packet(void *opaque, uint8_t *data, int length) {
+        auto &s = *static_cast<Segments *>(opaque);
+        if (s.position == s.bytes) return AVERROR_EOF;
+        auto index = static_cast<size_t>(s.position / s.stride);
+        if (index >= s.count) return AVERROR(EIO);
+        auto n = pread(s.descriptors[index], data, length, s.position % s.stride);
+        if (n <= 0) return AVERROR(EIO);
+        s.position += n;
+        return static_cast<int>(n);
+    }
+    static int64_t seek(void *opaque, int64_t offset, int whence) {
+        auto &s = *static_cast<Segments *>(opaque);
+        whence &= ~AVSEEK_FORCE;
+        if (whence == AVSEEK_SIZE) return s.bytes;
+        auto base = whence == SEEK_SET ? int64_t(0) : whence == SEEK_CUR ? s.position :
+                    whence == SEEK_END ? s.bytes : int64_t(-1);
+        if (base < 0 || offset < -base || offset > s.bytes - base) return AVERROR(EINVAL);
+        return s.position = base + offset;
+    }
+    void open_parts(const fs::path &path) {
+        bytes = static_cast<int64_t>(card::size(path));
+        stride = static_cast<int64_t>(fs::file_size(path / "0"));
+        if (bytes <= 0 || bytes > static_cast<int64_t>(file_limit) || stride <= 0)
+            throw std::runtime_error("Invalid video size");
+        for (int64_t at = 0; at < bytes; at += stride) {
+            if (count >= 16) throw std::runtime_error("Invalid video segment count");
+            auto file = path / std::to_string(count);
+            int fd = ::open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            if (fd < 0) throw std::runtime_error("Cannot read SD card video");
+            descriptors[count++] = fd;
+            if (lseek(fd, 0, SEEK_END) != std::min(stride, bytes - at))
+                throw std::runtime_error("Incomplete SD card video");
+        }
+        constexpr int length = 65536;
+        auto *buf = static_cast<uint8_t *>(av_malloc(length));
+        if (!buf) throw std::bad_alloc();
+        io = avio_alloc_context(buf, length, 0, this, read_packet, nullptr, seek);
+        if (!io) { av_free(buf); throw std::bad_alloc(); }
+    }
+};
+#endif
+
 struct Source {
+#ifdef Y2TUBE_SD
+    Segments parts;
+#endif
     AVFormatContext *context = nullptr;
     ~Source() { if (context) avformat_close_input(&context); }
     void open(const std::filesystem::path &path, int (*interrupt)(void *), void *state) {
+#ifdef Y2TUBE_SD
+        if (path.extension() == ".parts") parts.open_parts(path);
+#endif
         context = avformat_alloc_context();
         if (!context) throw std::runtime_error("Could not allocate a media reader");
+#ifdef Y2TUBE_SD
+        if (parts.io) {
+            context->pb = parts.io;
+            context->flags |= AVFMT_FLAG_CUSTOM_IO;
+        }
+#endif
         context->interrupt_callback = {interrupt, state};
         AVDictionary *options = nullptr;
         av_dict_set(&options, "protocol_whitelist", "file", 0);

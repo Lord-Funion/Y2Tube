@@ -40,7 +40,7 @@ private:
         const auto saved = shelf.items();
         uint64_t bytes = 0;
         for (const auto &item : saved) bytes += item.bytes;
-        const std::string budget = size_label(bytes) + " / 512 MiB";
+        const std::string budget = size_label(bytes) + " / 100 GiB";
         const auto count = std::to_string(saved.size()), waiting = std::to_string(queue.size());
         return menu("Y2Tube", {
             {"Channels", nullptr}, {"Search", "YouTube / Catalog"}, {"Saved videos", count.c_str()},
@@ -413,7 +413,7 @@ private:
                 }
             }
             if (draw && y2_lit(p) && channel_view) {
-                video_card(v, thumb, duration.c_str(), saved, "256 MiB limit");
+                video_card(v, thumb, duration.c_str(), saved, "SD card • 10 GiB");
             } else if (draw && y2_lit(p)) {
                 header();
                 const int left = thumb.pixels.empty() ? 22 : 225;

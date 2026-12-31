@@ -77,7 +77,7 @@ def prepare(arm, sdk, project):
         wrapper.write_text(f'''#!/bin/sh
 set -eu
 for arg do
-    if [ "$arg" = "-c" ]; then exec {prefix}{name} {test_flag} "$@"; fi
+    if [ "$arg" = "-c" ]; then exec {prefix}{name} -D_FILE_OFFSET_BITS=64 {test_flag} "$@"; fi
 done
 exec {prefix}{name} "$@" {audio_test} -Wl,--wrap=y2_wait,--wrap=y2_present -Wl,--start-group "$VIDEO_LIBS"/lib*/lib*.a -Wl,--end-group -lm -latomic
 ''')
@@ -111,7 +111,8 @@ def main():
         (source / "build").mkdir(exist_ok=True)
         (project / "build").symlink_to(source / "build", target_is_directory=True)
         (project / "brand.hpp").write_text("#pragma once\n" + "".join(
-            f'#define APP_{key.upper()} {json.dumps(manifest[key])}\n' for key in ("id", "name", "version")))
+            f'#define APP_{key.upper()} {json.dumps(manifest[key])}\n' for key in ("id", "name", "version")) +
+            ("#define Y2TUBE_SD 1\n" if args.app == "y2tube" else ""))
         env = prepare(args.action != "sim", sdk, project)
         subprocess.run([sys.executable, sdk / "y2app", args.action, project, *other], env=env, check=True)
 

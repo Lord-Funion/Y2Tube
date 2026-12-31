@@ -386,6 +386,18 @@ def test(work, pairing, clip):
     assert not (videos / (old_id + ".mp4")).exists()
     assert (relay / "data/videos" / (old_id + ".mp4")).exists()
     assert CALLS == old_calls
+    sd = files.parent / "sd"
+    sd.mkdir()
+    (sd / "Y2Tube").symlink_to(files)
+    drive("refuse redirected SD directory", SEARCH + "; select; wait 3700")
+    assert not meta.exists() and not list(files.glob("*.mp4"))
+    (sd / "Y2Tube").unlink()
+    drive("SD download", SEARCH + "; select; wait 4500")
+    mp4 = sd / "Y2Tube" / json.loads(meta.read_text())["card"]
+    assert mp4.read_bytes() == clip.read_bytes() and not saved.exists()
+    drive("SD playback and cleanup", PLAY + "; wait 3400")
+    assert not mp4.exists() and not meta.exists() and unrelated.exists()
+    os.environ["Y2_TEST_SPLIT"] = "1"
     rows[VID]["duration"] = 21600
     catalog.write_text(json.dumps(rows))
     # A valid top-level ISO BMFF free-space box exercises large transfers without a big fixture.
@@ -394,9 +406,15 @@ def test(work, pairing, clip):
         f.truncate(f.tell() + (65 << 20) - 8)
     drive("over 64 MiB, six-hour metadata, one interrupted part", SEARCH + "; select; wait 13500; shot 21-large")
     assert PARTS == [0, 1, 2, 2, 3, 4, 5, 6, 7, 8], PARTS
-    assert saved.read_bytes() == clip.read_bytes()
-    assert not list(videos.glob("*.part"))
+    chunks = sd / "Y2Tube" / json.loads(meta.read_text())["card"]
+    assert chunks.suffix == ".parts"
+    assert b"".join((chunks / str(n)).read_bytes() for n in range(9)) == clip.read_bytes()
+    assert not saved.exists() and not list(chunks.parent.glob("*.pieces"))
     assert json.loads(meta.read_text())["video"]["duration"] == 21600
+    drive("play segmented SD movie", PLAY + "; wait 1600; back; wait 300")
+    assert meta.with_suffix(".resume").exists()
+    drive("resume segmented SD movie", PLAY + "; wait 3600")
+    assert not chunks.exists() and not meta.exists()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "card.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -475,8 +476,6 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
                       const bool &ending) const {
     if (!bare_id(video.id)) throw std::runtime_error("Invalid catalog ID");
     if (shelf.has(video.id)) throw std::runtime_error("This video is already saved");
-    auto partial = shelf.staging();
-    RemoveOnExit cleanup{partial};
     const auto room = shelf.room();
     const auto live = [&](uint64_t, uint64_t) { return status("Contacting server", -1, 0); };
     auto j = json("/download", "POST", Json{{"id", video.id}, {"quality", height}}.dump(), live);
@@ -493,7 +492,7 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
     try {
         unsigned attempts = 0;
         while (right_job(j, video.id, key) && (j.at("state") == "queued" || j.at("state") == "running")) {
-            if (++attempts > 900) throw std::runtime_error("Server preparation timed out");
+            if (++attempts > 21600) throw std::runtime_error("Server preparation timed out");
             const auto whole = j.find("total");
             int part = whole != j.end() && whole->is_number_unsigned()
                 ? percent(j.value("bytes", uint64_t(0)), whole->get<uint64_t>()) : -1;
@@ -502,49 +501,46 @@ void Client::download(const Video &video, int height, Shelf &shelf, const Status
         }
         if (right_job(j, video.id, key) && j.at("state") == "failed") {
             if (j.at("error") == "video_too_large")
-                throw std::runtime_error("Over 256 MiB. Try a shorter video or lower resolution.");
+                throw std::runtime_error("Over 10 GiB. Try a shorter video or lower resolution.");
             if (j.at("error") == "compatible_format_unavailable")
-                throw std::runtime_error("No compatible MP4 fits this resolution and the 256 MiB limit.");
+                throw std::runtime_error("No compatible MP4 fits this resolution and the 10 GiB limit.");
         }
         if (!right_job(j, video.id, key) || j.at("state") != "ready")
             throw std::runtime_error("The server could not prepare this video");
         const uint64_t bytes = j.at("bytes").get<uint64_t>();
         const int actual_height = j.at("height").get<int>();
-        if (!bytes || bytes > room || actual_height < 1 || actual_height > height)
+        if (!bytes || bytes > room || bytes > shelf.room() || actual_height < 1 || actual_height > height)
             throw std::runtime_error("Video exceeds the requested resolution or available storage");
-        std::unique_ptr<FILE, int (*)(FILE *)> output(fopen(partial.c_str(), "w+b"), fclose);
-        if (!output) throw std::runtime_error("Could not open temporary storage");
-        constexpr uint64_t chunk = 8u << 20;
+        constexpr uint64_t chunk = card::chunk;
         const bool split = bytes > chunk && j.value("part_bytes", uint64_t(0)) == chunk;
+        if (!split && bytes > (256u << 20))
+            throw std::runtime_error("Update your server for large downloads");
+        card::Download download(shelf.staging(), bytes);
         for (uint64_t start = 0; start < bytes;) {
             const auto length = split ? std::min(bytes - start, chunk) : bytes;
             const auto path = "/file?job=" + key + (split ? "&part=" + std::to_string(start / chunk) : "");
+            auto *output = download.open_at(start);
+            const auto position = ftello(output);
+            if (position < 0) throw std::runtime_error("Cannot read SD file position");
             const Progress update = [&](uint64_t done, uint64_t) {
-                return status("Saving video", percent(start + done, bytes), 0);
+                return download.renew() && status("Saving video", percent(start + done, bytes), 0);
             };
             for (int attempt = 0;; ++attempt) {
-                Transfer transfer{static_cast<size_t>(length), 0, output.get(), {}, update};
+                Transfer transfer{static_cast<size_t>(length), 0, output, {}, update};
                 try {
                     if (request(settings, path, "GET", "", transfer, split ? 300L : 1800L) != 200 ||
                         transfer.size != length) throw std::runtime_error("The file transfer was incomplete");
                     break;
                 } catch (const std::runtime_error &) {
-                    if (!split || attempt >= 2 || transfer.cancelled || ending || ferror(output.get()) ||
-                        fseek(output.get(), static_cast<long>(start), SEEK_SET) != 0) throw;
+                    if (!split || attempt >= 2 || transfer.cancelled || ending || ferror(output) ||
+                        fseeko(output, position, SEEK_SET) != 0) throw;
                     if (!status("Retrying transfer", percent(start, bytes), 1000))
                         throw std::runtime_error("Cancelled");
                 }
             }
             start += length;
         }
-        if (fflush(output.get()) != 0 || fseek(output.get(), 0, SEEK_SET) != 0)
-            throw std::runtime_error("The file transfer was incomplete");
-        char header[8];
-        if (fread(header, 1, sizeof(header), output.get()) != sizeof(header) ||
-            memcmp(header + 4, "ftyp", 4) != 0 || fsync(fileno(output.get())) != 0)
-            throw std::runtime_error("The transfer did not contain a usable MP4");
-        output.reset();
-        shelf.commit({video, bytes, actual_height}, partial);
+        download.save(shelf, {video, bytes, actual_height});
     } catch (...) { clear(); throw; }
     clear();
 }

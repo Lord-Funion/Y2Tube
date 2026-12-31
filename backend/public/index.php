@@ -32,7 +32,7 @@ function streamFile(string $filename, string $type, int $max, int $expected): ne
     if ($type === 'video/mp4' && isset($_GET['part'])) {
         $part = $_GET['part'];
         $chunk = 8 << 20;
-        if (!is_string($part) || !preg_match('/\A[0-9]{1,3}\z/D', $part) ||
+        if (!is_string($part) || !preg_match('/\A[0-9]{1,4}\z/D', $part) ||
             (int)$part * $chunk >= $expected) {
             problem(416, 'invalid_part');
         }
@@ -55,6 +55,9 @@ function streamFile(string $filename, string $type, int $max, int $expected): ne
 }
 
 try {
+    if (PHP_INT_SIZE < 8) {
+        problem(503, 'large_file_support_required');
+    }
     $root = dirname(__DIR__);
     $path = explode('?', $_SERVER['REQUEST_URI'] ?? '', 2)[0];
     $method = $_SERVER['REQUEST_METHOD'] ?? '';
@@ -85,7 +88,7 @@ try {
         problem(403, 'https_required');
     }
     if ($operation === 'version') {
-        respond(200, ['version' => '1.4.0', 'api' => 1]);
+        respond(200, ['version' => '1.8.0', 'api' => 1]);
     }
     $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
     if (!preg_match('/\ABearer ([A-Za-z0-9_-]{43,128})\z/D', $header, $match)) {

@@ -1,5 +1,8 @@
 #include "library.hpp"
 #include "brand.hpp"
+#ifdef Y2TUBE_SD
+#include "card.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -16,7 +19,17 @@
 #include <unistd.h>
 
 namespace tube {
+#ifndef Y2TUBE_SD
 constexpr size_t max_items = 128;
+#endif
+
+static uint64_t movie_size(const fs::path &file) {
+#ifdef Y2TUBE_SD
+    return card::size(file);
+#else
+    return fs::file_size(file);
+#endif
+}
 
 bool ascii_id(unsigned char c) {
     return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
@@ -190,6 +203,18 @@ Shelf::Shelf(const fs::path &home) : directory(home / "videos") {
 
 fs::path Shelf::film(const std::string &id) const {
     if (!local_id(id)) throw std::runtime_error("Invalid saved video ID");
+#ifdef Y2TUBE_SD
+    auto index = directory / (id + ".json");
+    if (fs::exists(index)) {
+        const auto record = Json::parse(bounded_read(index, 4096));
+        if (record.contains("card")) {
+            auto path = card::resolve(record);
+            if (movie_size(path) != record.at("bytes").get<uint64_t>())
+                throw std::runtime_error("SD video has changed");
+            return path;
+        }
+    }
+#endif
     return directory / (id + ".mp4");
 }
 
@@ -198,7 +223,9 @@ fs::path Shelf::staging() const { return directory / "download.part"; }
 std::vector<Saved> Shelf::items() const {
     std::vector<Saved> list;
     for (const auto &item : fs::directory_iterator(directory)) {
+#ifndef Y2TUBE_SD
         if (list.size() == max_items) break;
+#endif
         if (item.path().extension() != ".json" || !item.is_regular_file()) continue;
         try {
             const auto j = Json::parse(bounded_read(item.path(), 4096));
@@ -206,7 +233,7 @@ std::vector<Saved> Shelf::items() const {
             const auto bytes = j.at("bytes").get<uint64_t>();
             const int height = j.at("height").get<int>();
             if (v.id == item.path().stem() && height > 0 && height <= 480 && bytes > 0 &&
-                bytes <= file_limit && fs::file_size(film(v.id)) == bytes)
+                bytes <= file_limit && movie_size(film(v.id)) == bytes)
                 list.push_back({std::move(v), bytes, height});
         } catch (const std::exception &) { /* An incomplete record never becomes selectable. */ }
     }
@@ -223,7 +250,8 @@ uint64_t Shelf::used() const {
 }
 
 bool Shelf::has(const std::string &id) const {
-    return fs::exists(film(id));
+    try { return fs::exists(film(id)); }
+    catch (const std::exception &) { return false; }
 }
 
 // Keep a bad or interrupted progress write independent of the video index.
@@ -234,7 +262,7 @@ int64_t Shelf::resume_ms(const Video &v) const {
         auto path = directory / (v.id + ".resume");
         if (!fs::is_regular_file(path)) return 0;
         auto record = Json::parse(bounded_read(path, 512));
-        if (!record.at("ms").is_number_integer() || record.at("bytes") != fs::file_size(movie) ||
+        if (!record.at("ms").is_number_integer() || record.at("bytes") != movie_size(movie) ||
             record.at("id") != v.id || record.at("duration") != v.duration) return 0;
         auto pos = record.at("ms").get<int64_t>();
         if (pos >= 1000 && pos < v.duration * 1000LL) return pos;
@@ -249,7 +277,7 @@ void Shelf::remember(const Video &v, int64_t position) const {
         fs::remove(path);
         return;
     }
-    auto data = Json{{"id", v.id}, {"bytes", fs::file_size(movie)}, {"duration", v.duration},
+    auto data = Json{{"id", v.id}, {"bytes", movie_size(movie)}, {"duration", v.duration},
                      {"ms", position}}.dump();
     auto stage = directory / "resume.part";
     RemoveOnExit clean{stage};
@@ -262,20 +290,37 @@ void Shelf::remember(const Video &v, int64_t position) const {
 }
 
 void Shelf::remove(const std::string &id) {
-    fs::remove(film(id));
+    const auto movie = film(id);
+#ifdef Y2TUBE_SD
+    if (movie.parent_path() != directory) card::erase(movie);
+    else
+#endif
+        fs::remove(movie);
     fs::remove(directory / (id + ".json"));
     fs::remove(directory / (id + ".resume"));
 }
 
 void Shelf::commit(const Saved &s, const fs::path &partial) {
     auto output = film(s.video.id);
+#ifdef Y2TUBE_SD
+    const bool sd = partial.parent_path() != directory;
+    if (sd) {
+        if (partial.parent_path() != card::folder()) throw std::runtime_error("SD card changed");
+        output = partial;
+        output.replace_extension(partial.extension() == ".pieces" ? ".parts" : ".mp4");
+    }
+#endif
     if (fs::exists(output)) throw std::runtime_error("This video is already saved");
     const auto &v = s.video;
     Json video{{"id", v.id}, {"title", v.title}, {"channel", v.channel}, {"duration", v.duration},
                {"thumbnail", v.thumbnail}, {"qualities", v.qualities}};
     const auto stage = directory / "metadata.part";
     RemoveOnExit clean{stage};
-    const auto raw = Json{{"video", video}, {"bytes", s.bytes}, {"height", s.height}}.dump();
+    Json metadata{{"video", video}, {"bytes", s.bytes}, {"height", s.height}};
+#ifdef Y2TUBE_SD
+    if (sd) metadata["card"] = output.filename().string();
+#endif
+    const auto raw = metadata.dump();
     std::unique_ptr<FILE, int (*)(FILE *)> record(fopen(stage.c_str(), "wb"), fclose);
     if (!record || fwrite(raw.data(), 1, raw.size(), record.get()) != raw.size() ||
         fflush(record.get()) != 0 || fsync(fileno(record.get())) != 0)
@@ -284,15 +329,21 @@ void Shelf::commit(const Saved &s, const fs::path &partial) {
     fs::remove(directory / (v.id + ".resume"));
     fs::rename(partial, output);
     try { fs::rename(stage, directory / (v.id + ".json")); }
-    catch (...) { std::error_code ec; fs::remove(output, ec); throw; }
+    catch (...) { std::error_code ec; fs::rename(output, partial, ec); throw; }
     int fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY);
     if (fd >= 0) { fsync(fd); close(fd); }
 }
 
 uint64_t Shelf::room() const {
+    auto target = directory;
+#ifdef Y2TUBE_SD
+    card::require_mounted();
+    if (!card::root().empty()) target = card::root();
+#else
     if (items().size() >= max_items) throw std::runtime_error("Delete a saved video first");
+#endif
     struct statvfs space{};
-    if (statvfs(directory.c_str(), &space) < 0)
+    if (statvfs(target.c_str(), &space) < 0)
         throw std::runtime_error("Could not check available storage");
     const uint64_t free = uint64_t(space.f_frsize) * space.f_bavail;
     constexpr uint64_t reserve = 64u << 20;
@@ -310,7 +361,8 @@ int quality_for(const Video &v, int preferred) {
 
 std::string size_label(uint64_t bytes) {
     char display[40];
-    std::snprintf(display, sizeof(display), "%.1f MiB", bytes / 1048576.0);
+    if (bytes >= (1ULL << 30)) std::snprintf(display, sizeof(display), "%.2f GiB", bytes / 1073741824.0);
+    else std::snprintf(display, sizeof(display), "%.1f MiB", bytes / 1048576.0);
     return display;
 }
 }

@@ -2,10 +2,10 @@
   "schema": 1,
   "id": "y2tube",
   "name": "Y2Tube",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "api": 2,
   "role": "app",
   "exec": "y2tube",
-  "description": "Search YouTube and save offline videos from your private catalog.",
-  "permissions": ["network", "sound", "files"]
+  "description": "Search YouTube and save catalog videos to your SD card.",
+  "permissions": ["network", "sound", "files", "full_access"]
 }
