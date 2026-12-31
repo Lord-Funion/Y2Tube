@@ -5,7 +5,7 @@
 Use Y2Linux with program interface 2, Beta 9.3.80 or newer. The build uses the [Y2Linux SDK](https://github.com/SchulzCode/Y2Linux/tree/13163a0865048508eedd19ff4d5f93bf3ab497e3/sdk) with support for the volume buttons.
 
 1. Extract the ZIP for either app or both. Copy the Apps folder to Internal Storage or your SD card. The folders are `Apps/y2tube` and `Apps/reelay`. Each has its own manifest, icon and executable. Move an older installer folder outside Apps before replacing it so you do not mix versions.
-2. Disconnect USB. In **Home → Apps**, choose **Y2Tube 1.7.0 → Update** if already installed or **Install** for a fresh copy. Choose **Reelay 1.1.0 → Update** if upgrading from an earlier version or **Install** for your first copy. Updating keeps your settings and saved files. Removing the installed app erases its data.
+2. Disconnect USB. In **Home → Apps**, choose **Y2Tube 1.8.0 → Update** if already installed or **Install** for a fresh copy. Choose **Reelay 1.1.0 → Update** if upgrading from an earlier version or **Install** for your first copy. Updating keeps your settings and saved files. Removing the installed app erases its data.
 3. Select the installed app and choose **Open**. If Apps is hidden, check **Settings → Library → Home Menu**. See the [player guide](https://github.com/SchulzCode/Y2Linux/blob/baseline-344/docs/APPS.md).
 
 If you used Plex or Jellyfin in Y2Tube 1.5.0, your old downloads remain in **Y2Tube → Saved videos**. Reelay has a fresh private data directory. Sign in again there. If you want to clear the old authorizations, use **Forget account** before updating or revoke the old Y2Tube sessions on your servers.
@@ -32,7 +32,7 @@ For an eligible video, the app prefers an original MP4. It can request server co
 
 ### Offline storage and accounts
 
-Reelay holds up to 128 videos or 512 MiB. Each video may be up to 256 MiB and six hours long. Y2Tube has its own library with the same limits. Use H.264 with AAC mono or stereo, up to 854 × 480. Keep the app open during transfers. **Back** cancels a transfer. **Saved videos** works offline. Choose **Resume** to continue at the time shown beside a partially watched video, or **Start over** to watch from the beginning. Each app saves your position privately on the player every ten seconds and when you pause, stop or leave the app. Finishing or deleting a video clears its position. A video stopped in the first second starts at the beginning next time.
+Reelay holds up to 128 videos or 512 MiB. Each video may be up to 256 MiB and six hours long. Y2Tube supports 10 GiB per video and 100 GiB in total, with the same six-hour duration limit. Use H.264 with AAC mono or stereo, up to 854 × 480. Keep the app open during transfers. **Back** cancels a transfer. **Saved videos** works offline. Choose **Resume** to continue at the time shown beside a partially watched video, or **Start over** to watch from the beginning. Each app saves your position privately on the player every ten seconds and when you pause, stop or leave the app. Finishing or deleting a video clears its position. A video stopped in the first second starts at the beginning next time.
 
  Turn off **Settings → Delete after playback** to retain videos after they finish.
 
@@ -105,7 +105,9 @@ Place a private `Y2Tube-settings.json` in the root of Internal Storage or the SD
 
 Use **Search → Search catalog** or **Search → Open catalog link** to find a specific video by title, ID or URL. Direct links only identify an entry already authorized by the server. On the details screen Select starts a transfer and Next queues one. The eight-entry queue lasts until exit. Keep the app open. Back cancels. The app checks available storage and server size before streaming to a temporary file. Large transfers retry interrupted 8 MiB parts twice. Cancelling or leaving the app discards unfinished files. **More results** and **Previous page** move through 24 catalog entries at a time. When the server has a channel alias configured, type the alias alone or add words from the title.
 
-The library can hold up to 128 videos or 512 MiB, subject to available space. Y2Tube reserves 64 MiB for the device. Each video must be six hours or shorter and available as a compatible MP4 no larger than 256 MiB. Select a preferred 240p, 360p or 480p cap in Settings.
+Y2Tube requires **Full access** to write videos directly to **SD Card/Y2Tube**. This permission lets an app change anything on the player. Install only a trusted personal build. The app keeps credentials, the library index and playback positions in private storage. It continues to play videos previously saved internally. Leave the card inserted during use. A missing card never redirects new videos to internal storage. Keep your app data when updating. Uninstalling loses the private index and can leave unindexed files on the card.
+
+The library holds up to 100 GiB of available videos, including older downloads. Y2Tube reserves 64 MiB of card space. Each video must be six hours or shorter and available as a compatible MP4 up to 10 GiB. On FAT32 a video above the file size limit is saved as a set of parts played together in Y2Tube. Use **Saved videos** to remove the whole set. Select a preferred 240p, 360p or 480p cap in Settings.
 
 **Saved videos** works offline. Choose **Resume** to continue at the time shown beside a partially watched video, or **Start over** to watch from the beginning. Each app saves your position privately on the player every ten seconds and when you pause, stop or leave the app. Finishing or deleting a video clears its position. A video stopped in the first second starts at the beginning next time.
 

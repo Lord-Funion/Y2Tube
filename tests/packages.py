@@ -14,6 +14,10 @@ for folder, name, assets, forbidden in [
     assert {path.name for path in (app / "assets").iterdir()} == assets
     binary = (app / name).read_bytes()
     assert manifest["name"].encode() in binary and b"Y2_TEST_AUDIO" not in binary
+    assert ("full_access" in manifest["permissions"]) == (name == "y2tube")
+    if name == "y2tube":
+        assert all(s in binary for s in (b"ftello64", b"fseeko64", b"pread64", b"statvfs64", b"/media/sd"))
+        assert b"Y2_TEST_SPLIT" not in binary
     assert all(pattern not in binary for pattern in forbidden)
     assert (app / "icon.png").read_bytes() == (root / folder / "icon.png").read_bytes()
     print("Verified independent launcher package", name)

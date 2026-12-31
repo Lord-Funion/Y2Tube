@@ -1,0 +1,83 @@
+--- a/platform/crates/y2-platform/src/commands/session/policy.rs
++++ b/platform/crates/y2-platform/src/commands/session/policy.rs
+@@ -42,6 +42,7 @@
+     app: bool,
+     /// Every button is the app's, also Back held.
+     game: bool,
++    idle_blanking: bool,
+     lit: bool,
+     last_use: f64,
+     power_since: Option<f64>,
+@@ -64,6 +65,7 @@
+         Self {
+             app,
+             game: false,
++            idle_blanking: true,
+             lit: true,
+             last_use: now,
+             power_since: None,
+@@ -77,6 +79,12 @@
+         }
+     }
+
++    /// Disable only automatic display blanking for this foreground session.
++    pub fn with_idle_blanking(mut self, enabled: bool) -> Self {
++        self.idle_blanking = enabled;
++        self
++    }
++
+     /// For an app that has every button.
+     pub fn for_game(mut self, game: bool) -> Self {
+         self.game = game;
+@@ -195,7 +203,10 @@
+             self.sleep_at = Some(now + RETRY);
+             return Some(Act::Sleep);
+         }
+-        let idle = self.lit && self.power_since.is_none() && now - self.last_use >= IDLE;
++        let idle = self.idle_blanking
++            && self.lit
++            && self.power_since.is_none()
++            && now - self.last_use >= IDLE;
+         idle.then(|| self.darken())
+     }
+
+@@ -209,7 +220,7 @@
+             self.menu_due,
+             self.back_since.map(|at| at + HOLD_BACK),
+             self.sleep_at,
+-            self.lit.then_some(self.last_use + IDLE),
++            (self.idle_blanking && self.lit).then_some(self.last_use + IDLE),
+         ]
+         .into_iter()
+         .flatten()
+--- a/platform/crates/y2-platform/src/commands/session/policy_tests.rs
++++ b/platform/crates/y2-platform/src/commands/session/policy_tests.rs
+@@ -96,3 +96,18 @@
+     assert_eq!(press(&mut p, Key::Other, 2.0, 9.0), []);
+     assert!(!p.lit());
+ }
++
++#[test]
++fn display_stays_lit_until_power_only_in_the_selected_session() {
++    let mut p = Policy::new(true, 0.0).with_idle_blanking(false);
++    assert_eq!(p.deadline(), None);
++    assert_eq!(p.due(86400.0), None);
++    assert!(p.lit());
++    assert_eq!(press(&mut p, Key::Power, 86401.0, 86401.2), [Act::ScreenOff]);
++    p.screen_is_off(86401.3);
++    assert_eq!(p.due(86405.0), Some(Act::Sleep));
++    assert_eq!(press(&mut p, Key::Power, 86406.0, 86406.2), [Act::ScreenOn]);
++    assert_eq!(p.due(172800.0), None);
++    assert_eq!(press(&mut p, Key::Back, 172801.0, 172803.0), [Act::Leave]);
++    assert_eq!(Policy::new(true, 0.0).due(60.0), Some(Act::ScreenOff));
++}
+--- a/platform/crates/y2-platform/src/commands/session/running.rs
++++ b/platform/crates/y2-platform/src/commands/session/running.rs
+@@ -212,6 +212,7 @@
+             policy: managed.then(|| {
+                 Policy::new(!entry.is_home(), session.unscaled(now))
+                     .for_game(entry.manifest.buttons == manifest::Buttons::Game)
++                    .with_idle_blanking(entry.id() != "y2tube" || entry.is_isolated() || entry.is_home())
+             }),
+             buttons: if managed {
+                 Buttons::open(&session.root)

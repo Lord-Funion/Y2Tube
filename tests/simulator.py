@@ -395,6 +395,29 @@ def test(work, pairing, clip):
     drive("SD download", SEARCH + "; select; wait 4500")
     mp4 = sd / "Y2Tube" / json.loads(meta.read_text())["card"]
     assert mp4.read_bytes() == clip.read_bytes() and not saved.exists()
+    # Ten sparse records reach the exact library cap without consuming runner space.
+    full = []
+    for i in range(10):
+        key = f"cap{i:08d}"
+        record = json.loads(meta.read_text())
+        record["video"]["id"] = key
+        record["bytes"] = 10 << 30
+        record["card"] = f"{i:032x}.mp4"
+        target = mp4.parent / record["card"]
+        with target.open("wb") as stream:
+            stream.truncate(record["bytes"])
+        sidecar = videos / (key + ".json")
+        sidecar.write_text(json.dumps(record))
+        full.extend([target, sidecar])
+    parked = meta.with_suffix(".parked")
+    meta.rename(parked)
+    before = CALLS.count(("POST", "/y2tube/download", 202))
+    drive("100 GiB library refuses another download", SEARCH + "; select; wait 800")
+    assert CALLS.count(("POST", "/y2tube/download", 202)) == before
+    assert all(p.exists() for p in full)
+    for p in full:
+        p.unlink()
+    parked.rename(meta)
     drive("SD playback and cleanup", PLAY + "; wait 3400")
     assert not mp4.exists() and not meta.exists() and unrelated.exists()
     os.environ["Y2_TEST_SPLIT"] = "1"
